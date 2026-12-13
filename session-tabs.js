@@ -42,7 +42,7 @@ function label(button, text) {
     button.setAttribute('aria-label', text);
 }
 
-export function createSessionTabs(host, { select, close, add, menu, mode, chooseMode }) {
+export function createSessionTabs(host, { select, close, add, menu, mode, chooseMode, openWorldBook }) {
     const doc = host.document;
     const el = (tag, cls, text) => {
         const node = doc.createElement(tag);
@@ -92,11 +92,18 @@ export function createSessionTabs(host, { select, close, add, menu, mode, choose
         multi ? 'M7 7h14v13H7zM17 7V3H3v13h4' : 'M3 4h18v16H3zM3 9h18', chooseMode);
     change.append(el('span', 'tct-mode-name', modeName));
     change.dataset.mode = mode;
+    const worldBtn = typeof openWorldBook === 'function'
+        ? button('tct-tabs-world', '世界书阅读与编辑 (Alt+W)', 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z', openWorldBook)
+        : null;
+    if (worldBtn) {
+        worldBtn.append(el('span', 'tct-world-name', '世界书'));
+        worldBtn.setAttribute('aria-haspopup', 'dialog');
+    }
     for (const control of [list, plus, change]) {
         control.setAttribute('aria-haspopup', 'dialog');
         control.setAttribute('aria-expanded', 'false');
     }
-    bar.append(list, prev, track, hint, next, change, plus);
+    bar.append(list, prev, track, hint, next, ...(worldBtn ? [worldBtn] : []), change, plus);
 
     const slots = new Map(), nodes = new Map();
     let currentDoc = null, active = null, lastActive = null, order = [], frame = 0, reveal = false;
@@ -160,7 +167,14 @@ export function createSessionTabs(host, { select, close, add, menu, mode, choose
         const tab = event.target?.closest?.('.tct-tabs-select');
         let index = order.indexOf(active);
         if (event.altKey) {
-            if (currentDoc?.querySelector('dialog[open]') || doc.querySelector('dialog[open], #tct-alias-editor')) return;
+            if (event.code === 'KeyW' && typeof openWorldBook === 'function') {
+                if (currentDoc?.querySelector('dialog[open]') || doc.querySelector('dialog[open], #tct-alias-editor')) return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                openWorldBook();
+                return;
+            }
+            if (currentDoc?.querySelector('dialog[open]') || doc.querySelector('dialog[open], #tct-alias-editor, #tct-worldbook:not([hidden])')) return;
             if (/^Digit[1-9]$/.test(event.code)) index = Number(event.code.slice(-1)) - 1;
             else if (event.code === 'Digit0') index = order.indexOf(lastActive);
             else if (event.code === 'KeyU') index = order.indexOf(nextUnread());

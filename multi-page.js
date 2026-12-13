@@ -158,6 +158,11 @@ export function start(host, account) {
             requestedId = null;
             panelOpen = false; pickerOpen = false; render(); ui.toggleMode();
         },
+        openWorldBook: () => {
+            requestedId = null;
+            panelOpen = false; pickerOpen = false; render();
+            host.__TCT_OPEN_WORLDBOOK__?.();
+        },
         select: setActive,
         close: id => { const session = sessions.get(id); if (session) closeSession(session); },
         add: () => {
@@ -380,7 +385,7 @@ export function start(host, account) {
         const completed = enabled ? [...sessions.values()].filter(session => session.unreadCompletion).length : 0;
         updateUnreadTitle(completed);
     }
-    function applyTheme() { ui.theme(nightMode); }
+    function applyTheme() { ui.theme(nightMode); host.__TCT_WORLDBOOK_THEME__?.(nightMode); }
     function setNightMode(value) {
         nightMode = !!value;
         try { host.localStorage.setItem('tavern-optimizer.night-mode', nightMode ? 'on' : 'off'); } catch {}
@@ -725,9 +730,9 @@ export function start(host, account) {
         session.cleanups.push(() => w.removeEventListener('click', capture, true));
         // Read-only access to native busy/save state, imported in that document's realm.
         const core = w.document.createElement('script'); core.type = 'module';
-        core.textContent = `import * as core from ${JSON.stringify(new URL('script.js', host.location.href).href)}; window.__TCT_CORE__ = core;`;
+        core.textContent = `import * as core from ${JSON.stringify(new URL('script.js', host.location.href).href)}; window.__TCT_CORE__ = core; if (typeof core.getLastLukerGenerationIdForApi === 'function') { Promise.all([import(${JSON.stringify(new URL('scripts/openai.js', host.location.href).href)}).catch(() => null), import(${JSON.stringify(new URL('scripts/ws-delivery.js', host.location.href).href)}).catch(() => null)]).then(([oai, ws]) => { window.__TCT_LUKER_PERSISTED__ = () => { try { const c = window.SillyTavern?.getContext?.(); if (c?.mainApi === 'openai' && typeof oai?.isLastOpenAIReplyPersistedByServer === 'function' && oai.isLastOpenAIReplyPersistedByServer()) return true; const id = core.getLastLukerGenerationIdForApi?.(); return !!(id && ws?.getLukerResponseMeta?.(null, id)?.persisted === true); } catch { return false; } }; }); }`;
         w.document.head.append(core);
-        session.cleanups.push(() => core.remove());
+        session.cleanups.push(() => { core.remove(); delete w.__TCT_LUKER_PERSISTED__; });
     }
     // 流式中途出错时酒馆不保存，半截回复会一直标着“待保存”。收尾后按原生方式补存一次。
     function saveAfterStreamError(session) {
@@ -1127,7 +1132,7 @@ export function start(host, account) {
         if (host.__TCT_BRANCH__) return notify('请等待分支保存完成。');
         const character = ctx(host).characters.find(c => c?.avatar === avatar);
         if (!character) return notify('主页面没有找到这个角色，请先刷新角色列表。');
-        const targetChat = fresh ? newChatName(ctx(host), character) : chatName ?? null;
+        const targetChat = fresh ? newChatName(ctx(host), character) : (chatName ? String(chatName).replace(/\.jsonl$/i, '') : null);
         const preferred = String(character.chat || '').replace(/\.jsonl$/i, '');
         for (const s of sessions.values()) {
             identity(s);

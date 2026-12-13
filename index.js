@@ -7,6 +7,7 @@ import * as nativeOpenAI from '../../../openai.js';
 import { getCurrentUserHandle } from '../../../user.js';
 import { createModeSwitch, saveTabList, takeTabList } from './modes.js';
 import { installBranching } from './message-actions.js';
+import { createWorldBookStudio } from './world-book-studio.js';
 
 const KEY = 'tavern_optimizer';
 const CONTROLLER = '__TAVERN_OPTIMIZER__';
@@ -160,6 +161,9 @@ async function initialize() {
             <div class="inline-drawer-content">
                 <label class="checkbox_label" for="tct-extension-enabled"><input id="tct-extension-enabled" type="checkbox"><span>启用并行标签栏</span></label>
                 <label class="checkbox_label" for="tct-extension-actions-below"><input id="tct-extension-actions-below" type="checkbox"><span>将消息操作移到正文下方</span></label>
+                <div class="tct-extension-actions">
+                <button type="button" class="menu_button" id="tct-extension-open-worldbook">📖 打开世界书阅读与编辑器 (Alt+W)</button>
+                </div>
                 <small>开启标签栏后，单角色聊天创建分支会自动在新标签打开，原聊天留在原位。</small>
                 <div id="tct-extension-mode-box"></div>
                 <small>点 ＋ 选择角色，在「其他对话」里可另开新聊天。标签可滑动或滚轮横移，点左侧数字搜索。Alt + 1–9 直达前九个，Alt + [ / ] 循环切换。插件不限会话数，实际并发取决于设备与接口。</small>
@@ -327,6 +331,10 @@ async function initialize() {
     night.addEventListener('change', () => {
         try { owner.localStorage.setItem('tavern-optimizer.night-mode', night.checked ? 'on' : 'off'); } catch {}
         owner[CONTROLLER]?.setNightMode?.(night.checked);
+        owner.__TCT_WORLDBOOK_THEME__?.(night.checked);
+    });
+    root.querySelector('#tct-extension-open-worldbook')?.addEventListener('click', () => {
+        owner.__TCT_OPEN_WORLDBOOK__?.();
     });
     const alertBox = root.querySelector('#tct-extension-completion-alert');
     const notifyBox = root.querySelector('#tct-extension-completion-notify');
@@ -448,16 +456,31 @@ async function initialize() {
         if (isolateBox) isolateBox.checked = settings.isolateChildParent !== false;
         if (linkBox) linkBox.checked = settings.connectMatchingApi === true;
         try { night.checked = owner.localStorage.getItem('tavern-optimizer.night-mode') === 'on'; } catch {}
+        owner.__TCT_WORLDBOOK_THEME__?.(night.checked);
         syncAlert(); syncProfileButtons(); refreshProfile(); renderProfiles();
     };
     owner.addEventListener('tct-extension-settings', sync);
     owner.addEventListener('tct-night-mode', sync);
     owner.addEventListener('tct-parallel-enabled', sync);
+    const worldBook = child ? null : createWorldBookStudio(window, {
+        getActiveWindow: () => owner[CONTROLLER]?.getActiveWindow?.() || window,
+        notify: msg => owner[CONTROLLER]?.notify?.(msg) || window.toastr?.info?.(msg),
+    });
+    if (worldBook) {
+        worldBook.theme(night.checked);
+        window.__TCT_OPEN_WORLDBOOK__ = name => worldBook.open(name);
+        window.__TCT_WORLDBOOK_THEME__ = value => worldBook.theme(value);
+    }
     // 进入往返缓存（bfcache）的页面恢复后还要用这些监听，只在真正卸载时移除。
     const onPageHide = event => { if (!event.persisted) disposeSettings(); };
     const disposeBranching = installBranching(owner);
     const disposeSettings = () => {
         disposeBranching();
+        worldBook?.dispose();
+        if (worldBook) {
+            delete window.__TCT_OPEN_WORLDBOOK__;
+            delete window.__TCT_WORLDBOOK_THEME__;
+        }
         owner.removeEventListener('tct-extension-settings', sync);
         owner.removeEventListener('tct-night-mode', sync);
         owner.removeEventListener('tct-parallel-enabled', sync);

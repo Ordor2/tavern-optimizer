@@ -233,9 +233,10 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
             const c = ctx();
             if (c.groupId) return { key: null, group: true };
             const character = c.characters?.[c.characterId];
-            const chatId = c.chatId ?? c.getCurrentChatId?.();
+            const rawChatId = c.chatId ?? c.getCurrentChatId?.();
+            const chatId = rawChatId ? String(rawChatId).replace(/\.jsonl$/i, '') : '';
             if (!character?.avatar || !chatId) return { key: null };
-            return { key: `${character.avatar}\n${chatId}`, avatar: character.avatar, name: character.name, chatId: String(chatId) };
+            return { key: `${character.avatar}\n${chatId}`, avatar: character.avatar, name: character.name, chatId };
         } catch { return { key: null }; }
     }
     // 酒馆自己的“正在生成”标志。发出消息到请求真正发出之间（组装提示词，手机上可能好几秒）
@@ -794,8 +795,8 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
                     try {
                         const body = JSON.parse(init.body);
                         if (!metaOnly && host.__TCT_BRANCH__?.matches(body)) return host.__TCT_BRANCH__.recordSave(init, options => nativeFetch.call(host, input, options));
-                        if (route[1] === 'append') expectedAppends = body.messages?.length || 0;
-                        if (typeof body.avatar_url === 'string' && typeof body.file_name === 'string') saveKey = body.avatar_url + '\n' + body.file_name;
+                        if (route[1] === 'append') expectedAppends = Array.isArray(body.messages) ? body.messages.length : (body.message && typeof body.message === 'object' ? 1 : 0);
+                        if (typeof body.avatar_url === 'string' && typeof body.file_name === 'string') saveKey = body.avatar_url + '\n' + body.file_name.replace(/\.jsonl$/i, '');
                     } catch { /* compressed body uses native current-chat snapshot */ }
                 }
             }
@@ -1162,6 +1163,7 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
             job.bgWritten = false; showPending();
             if (!job.bytes) { log('reattach:stale-record', { s: sid(job.key) }); drop(job); render(); return; }
         }
+        if (job.bgUnconfirmed) { job.bgUnconfirmed = false; persist(); }
         // 聊天刚加载完酒馆会做一两次“试算提示词”，避开它正在进行的时刻。
         if (Date.now() < dryActiveUntil && !canFastWrite(job)) { scheduleReattach(250); return; }
         reattachBusy = true;
@@ -1365,6 +1367,7 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
         if (!length) { if (final) job.bgSkip = true; return false; }
         if (!final && length - (job.bgLength || 0) < 40) return false;
         bgActive++; bgWriter = job;
+        let writeSent = false, writeRejected = false;
         try {
             const read = await chatFile(job, '/api/chats/get');
             if (!read.ok) throw Object.assign(new Error(`读取聊天失败（HTTP ${read.status}）`), { unsupported: [404, 405, 501].includes(read.status) });
@@ -1375,8 +1378,10 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
             if (raw.length > 6000000) job.bgNoProgress = true;      // 聊天很大时不做途中保存，只在收完时写一次
             const index = applyToFile(job, data, final);
             if (!bgEligible(job, final)) return false;             // 读取期间这份聊天被打开了，或任务状态变了
+            writeSent = true;
             const write = await chatFile(job, '/api/chats/save', { chat: data, force: false });
             if (!write.ok) {
+                if (write.status >= 400 && write.status < 500) writeRejected = true;
                 let reason = '';
                 try { reason = (await write.json())?.error || ''; } catch { /* no body */ }
                 if (reason === 'integrity') throw Object.assign(new Error('聊天文件在别处被改动'), { changed: true });
@@ -1402,7 +1407,7 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
                 if (job.bgFails >= 2) job.bgSkip = true;
                 if (error.unsupported || ++bgFailures >= 3) { bgBlocked = String(error.message).slice(0, 120); log('bg:blocked', { why: bgBlocked }); }
             }
-            if (final && (job.bgSkip || bgBlocked)) {
+            if (final && writeSent && !writeRejected && (job.bgSkip || bgBlocked)) {
                 job.bgUnconfirmed = true; persist(); queueRender();
             }
             return false;
@@ -1498,6 +1503,7 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
             // Keep the response until its final save is confirmed. Native saveChat
             // may resolve after swallowing a failed HTTP request.
             if (job && jobs.has(job.id)) {
+                job.bgUnconfirmed = false;
                 job.saveFailed = true; if (session) session.unread = true;
                 if (touched && current().key === key && c.chat[index] === message) {
                     (message.extra ||= {}).tct_bg = job.id;
@@ -1545,6 +1551,7 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
     const editingMessage = () => !!doc.querySelector('#chat .edit_textarea, #chat .reasoning_edit_textarea');
     async function openSession(target) {
         if (disposed) return;
+        if (target?.chatId) target = { ...target, chatId: String(target.chatId).replace(/\.jsonl$/i, '') };
         if (host.__TCT_BRANCH__) return notify('请等待分支保存完成。');
         if (editingMessage()) return notify('请先保存或取消正在编辑的消息，避免丢失修改。');
         if (switching) {
@@ -1718,7 +1725,7 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
         if (sessions.size < 2 || session.job || editingMessage() || isGenerating() || nativeStream() || nativeSaving?.()
             || nativeSaveFailures.has(key) || nativeSaveChains.has(key)) return;
         const items = [...sessions.values()], index = items.indexOf(session);
-        const source = ctx().chatMetadata?.main_chat;
+        const source = String(ctx().chatMetadata?.main_chat || '').replace(/\.jsonl$/i, '');
         const parent = source && items.find(s => s !== session && s.avatar === session.avatar && s.chatId === source);
         const target = parent || items[index - 1] || items[index + 1];
         const draft = doc.getElementById('send_textarea')?.value || '';
@@ -1976,6 +1983,10 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
         chooseMode: () => {
             panelOpen = false; pickerOpen = false; render(); ui.toggleMode();
         },
+        openWorldBook: () => {
+            panelOpen = false; pickerOpen = false; render();
+            host.__TCT_OPEN_WORLDBOOK__?.();
+        },
         select: key => { const session = sessions.get(key); if (session) return openSession(session); },
         close: closeTab,
         add: () => { pickerMemo = null; showPicker(); },
@@ -2135,7 +2146,7 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
         const titleSig = `${alertOn() && isOn() ? completed.length : 0}|${doc.title}`;
         if (titleSig !== titleSignature) { updateTitle(completed.length); titleSignature = `${alertOn() && isOn() ? completed.length : 0}|${doc.title}`; }
     }
-    function applyTheme() { ui.theme(nightMode); }
+    function applyTheme() { ui.theme(nightMode); host.__TCT_WORLDBOOK_THEME__?.(nightMode); }
     function setNightMode(value) {
         nightMode = !!value;
         try { host.localStorage.setItem('tavern-optimizer.night-mode', nightMode ? 'on' : 'off'); } catch { /* ignore */ }

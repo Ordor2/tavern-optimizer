@@ -9,7 +9,11 @@ export async function readLukerWriteAck(response, expectedAppends = null) {
     try {
         const ack = await response.clone().json();
         if (ack?.ok !== true || typeof ack.integrity !== 'string' || !ack.integrity.trim()) return null;
-        if (expectedAppends !== null && (!expectedAppends || ack.appended !== expectedAppends)) return null;
+        if (expectedAppends !== null) {
+            const appended = Number.isInteger(ack.appended) && ack.appended >= 0 ? ack.appended : -1;
+            const skipped = ack.skipped === undefined ? 0 : (Number.isInteger(ack.skipped) && ack.skipped >= 0 ? ack.skipped : -1);
+            if (!expectedAppends || appended < 0 || skipped < 0 || appended + skipped !== expectedAppends) return null;
+        }
         return ack;
     } catch { return null; }
 }
@@ -19,9 +23,10 @@ export async function readLukerWriteAck(response, expectedAppends = null) {
 // consume a verified write for this exact reply, in this window and round.
 export function createReplyReceipts(win) {
     let round = null;
+    const stripJsonl = name => String(name || '').replace(/\.jsonl$/i, '');
     const sameChat = (context, body) => !context.groupId && body?.avatar_url &&
         context.characters[context.characterId]?.avatar === body.avatar_url &&
-        (context.chatId || context.getCurrentChatId?.()) === body.file_name;
+        stripJsonl(context.chatId || context.getCurrentChatId?.()) === stripJsonl(body.file_name);
     function capture(route, body) {
         try {
             const context = win.SillyTavern.getContext();
@@ -29,16 +34,31 @@ export function createReplyReceipts(win) {
             const index = context.chat.length - 1, message = context.chat[index];
             if (!message || message.is_user !== false || message.is_system) return null;
             const wire = JSON.stringify(message);
+            const wireMessage = JSON.parse(wire);
             if (route === 'patch') {
-                const matches = body.operations?.some(op => ['add', 'replace'].includes(op.op) &&
-                    ((op.path === '/' + index || op.path === '/-') && JSON.stringify(op.value) === wire ||
-                    op.path === '/' + index + '/mes' && op.value === message.mes));
+                const prefix = '/' + index + '/';
+                const matches = body.operations?.some(op => ['add', 'replace'].includes(op.op) && (
+                    ((op.path === '/' + index || op.path === '/-') && JSON.stringify(op.value) === wire) ||
+                    (op.path === prefix + 'mes' && op.value === wireMessage.mes) ||
+                    (op.path === prefix + 'gen_finished' && wireMessage.gen_finished != null && op.value === wireMessage.gen_finished) ||
+                    (op.path === prefix + 'swipe_id' && wireMessage.swipe_id !== undefined && op.value === wireMessage.swipe_id) ||
+                    (op.path === prefix + 'swipes/' + wireMessage.swipe_id && Array.isArray(wireMessage.swipes) && op.value === wireMessage.swipes[wireMessage.swipe_id]) ||
+                    (op.path === prefix + 'extra/reasoning' && wireMessage.extra?.reasoning && op.value === wireMessage.extra.reasoning)
+                ));
                 if (!matches) return null;
             } else {
-                const sent = route === 'append' ? body.messages?.at(-1) : body.chat?.[index + 1];
+                const sent = route === 'append' ? (Array.isArray(body.messages) ? body.messages.at(-1) : body.message) : body.chat?.[index + 1];
                 if (JSON.stringify(sent) !== wire) return null;
             }
-            return { index, wire, avatar_url: body.avatar_url, file_name: body.file_name };
+            return {
+                index,
+                wire,
+                mes: wireMessage.mes,
+                swipeId: wireMessage.swipe_id,
+                reasoning: wireMessage.extra?.reasoning ?? '',
+                avatar_url: body.avatar_url,
+                file_name: stripJsonl(body.file_name),
+            };
         } catch { return null; }
     }
     function observe(path, body) {
@@ -46,7 +66,9 @@ export function createReplyReceipts(win) {
         if (!route || typeof win.__TCT_CORE__?.getLastLukerGenerationIdForApi !== 'function') return null;
         const owner = round;
         const proof = owner && capture(route, body);
-        const count = route === 'append' ? body?.messages?.length || 0 : null;
+        const count = route === 'append'
+            ? (Array.isArray(body?.messages) ? body.messages.length : (body?.message && typeof body.message === 'object' ? 1 : 0))
+            : null;
         const sequence = owner && ++owner.sequence;
         if (owner) owner.proof = null;
         return async response => {
@@ -65,13 +87,20 @@ export function createReplyReceipts(win) {
         },
         observe,
         consumed(index, message) {
-            const proof = round?.proof;
+            const active = round;
             round = null;
-            if (!proof || proof.index !== index) return false;
+            if (!active) return false;
+            const proof = active.proof;
             try {
                 const context = win.SillyTavern.getContext();
-                return sameChat(context, proof) && context.chatMetadata?.integrity === proof.integrity &&
-                    JSON.stringify(message) === proof.wire;
+                if (proof && proof.index === index && sameChat(context, proof) && context.chatMetadata?.integrity === proof.integrity) {
+                    return JSON.stringify(message) === proof.wire ||
+                        (message?.mes === proof.mes && message?.swipe_id === proof.swipeId && (message?.extra?.reasoning ?? '') === proof.reasoning);
+                }
+                if (!proof && index === context.chat.length - 1 && typeof win.__TCT_LUKER_PERSISTED__ === 'function' && win.__TCT_LUKER_PERSISTED__() === true) {
+                    return true;
+                }
+                return false;
             } catch { return false; }
         },
     };

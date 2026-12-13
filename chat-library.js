@@ -108,9 +108,10 @@ export function createChatLibrary(host, { account, panel, notify, render }) {
     }
     function addActions(controls, item, parent, openParent) {
         if (!item?.avatar || !item.chat || item.unavailable) return;
-        if (typeof parent === 'string' && parent && parent !== item.chat && !/[\r\n\0\\/]/.test(parent)) {
-            const jump = action(doc, '回到父对话', () => openParent(item.avatar, parent));
-            jump.title = '打开 ' + (alias(item.avatar, parent) || parent) + '，保留当前分支';
+        const parentChat = typeof parent === 'string' ? parent.replace(/\.jsonl$/i, '') : '';
+        if (parentChat && parentChat !== item.chat && !/[\r\n\0\\/]/.test(parentChat)) {
+            const jump = action(doc, '回到父对话', () => openParent(item.avatar, parentChat));
+            jump.title = '打开 ' + (alias(item.avatar, parentChat) || parentChat) + '，保留当前分支';
             controls.prepend(jump);
         }
         const edit = action(doc, item.alias ? '修改别名' : '设置别名', () => {
