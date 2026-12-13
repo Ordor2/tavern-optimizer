@@ -1,0 +1,3 @@
+#tct-shell{position:fixed;inset:0;z-index:2147482999;pointer-events:none}
+#tct-shell .tct-frame{position:absolute;inset:0;width:100%;height:100%;border:0;background:#171b22;pointer-events:auto}
+#tct-shell .tct-frame.tct-hidden{visibility:hidden;pointer-events:none}

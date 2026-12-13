@@ -1,0 +1,342 @@
+@import url("./tabs.css");
+@import url("./frames.css");
+
+/* Keep native listeners, visibility rules and edit controls intact. Only
+   change the layout of the message header's children inside a regular chat. */
+html.tct-actions-bottom #chat > .mes:not(.smallSysMes) > .mes_block {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+html.tct-actions-bottom #chat > .mes:not(.smallSysMes) > .mes_block > .ch_name { display: contents; }
+html.tct-actions-bottom #chat > .mes:not(.smallSysMes) > .mes_block > .ch_name > .flex1 {
+    flex: 0 0 auto;
+    min-height: 22px;
+}
+html.tct-actions-bottom body.documentstyle #chat > .mes:not(.smallSysMes) > .mes_block > .ch_name > .flex1 {
+    min-height: 0;
+}
+html.tct-actions-bottom #chat > .mes:not(.smallSysMes) > .mes_block > .ch_name > :is(.mes_buttons, .mes_edit_buttons) {
+    order: 100;
+    align-self: flex-end;
+    align-items: center;
+    justify-content: flex-end;
+    max-width: 100%;
+    flex-wrap: wrap;
+    margin-top: 3px;
+    row-gap: 4px;
+}
+/* The native swipe arrow and counter are absolutely positioned. Keep their
+   touch area separate from the pencil even on tall, wrapped messages. */
+html.tct-actions-bottom body.swipeAllMessages #chat > .mes:not(.smallSysMes):has(> .swipeRightBlock .swipes-counter:not([hidden]):not(:empty)) > .mes_block > .ch_name > :is(.mes_buttons, .mes_edit_buttons),
+html.tct-actions-bottom #chat > .mes:not(.smallSysMes):is(.swipes_visible, .last_swipe) > .mes_block > .ch_name > :is(.mes_buttons, .mes_edit_buttons) {
+    padding-right: max(38px, var(--mes-right-spacing, 0px));
+}
+html.tct-actions-bottom #chat > .mes:not(.smallSysMes) > .mes_block > .ch_name > .mes_buttons { flex-wrap: nowrap; }
+html.tct-actions-bottom #chat .mes_block > .ch_name > .mes_buttons > .mes_button { flex: none; }
+html.tct-actions-bottom #chat .mes_block > .ch_name > .mes_buttons > .extraMesButtons {
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+    align-items: center;
+}
+html.tct-actions-bottom #chat .mes_block > .ch_name > .mes_buttons .mes_button { padding: 3px 5px; }
+html[data-tct-branching] #chat .mes_create_branch { cursor: progress; opacity: .45; }
+
+#tct-chat-tabs .tct-tabs-mode {
+    margin-left: 4px;
+    padding: 0 9px;
+    height: 38px;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--tct-ink);
+}
+#tct-chat-tabs .tct-tabs-mode svg { width: 16px; height: 16px; color: var(--tct-accent); }
+#tct-chat-tabs :is(.tct-tabs-mode, .tct-tabs-list, .tct-tabs-add)[aria-expanded="true"],
+#tct-chat-tabs .tct-tabs-mode:hover { background: var(--tct-active); }
+@container (max-width: 620px) {
+    #tct-chat-tabs .tct-tabs-mode { margin-left: 2px; padding: 0; width: 34px; }
+    #tct-chat-tabs .tct-tabs-mode svg { display: none; }
+    #tct-chat-tabs .tct-mode-name { font-size: 11px; white-space: nowrap; }
+}
+
+/* These are anchored menus in the host document, above the active frame. */
+:is(#tct-panel, #tct-modes, #tct-toast, #tct-extension-settings, #tct-handoff) {
+    --tct-ink: var(--SmartThemeBodyColor, #f1ece7);
+    --tct-bg: color-mix(in srgb, var(--SmartThemeBlurTintColor, #272429) 94%, #252429);
+    --tct-accent: color-mix(in srgb, var(--SmartThemeQuoteColor, #dec29f) 72%, var(--tct-ink));
+    --tct-wash: color-mix(in srgb, var(--tct-ink) 6%, transparent);
+    --tct-stroke: color-mix(in srgb, var(--tct-ink) 14%, transparent);
+    --tct-accent-wash: color-mix(in srgb, var(--tct-accent) 13%, transparent);
+    --tct-accent-stroke: color-mix(in srgb, var(--tct-accent) 45%, transparent);
+    --tct-good: color-mix(in srgb, #48bf92 63%, var(--tct-ink));
+    --tct-error: color-mix(in srgb, #fb7669 68%, var(--tct-ink));
+}
+:is(#tct-panel, #tct-modes, #tct-toast, #tct-handoff)[data-night="true"] {
+    --tct-ink: #e3e7ed;
+    --tct-bg: #171a20;
+    --tct-accent: #a8c7ff;
+}
+:is(#tct-panel, #tct-modes, #tct-toast, #tct-handoff) {
+    box-sizing: border-box;
+    position: fixed;
+    z-index: 2147483100;
+    border: 1px solid var(--tct-stroke);
+    border-radius: 15px;
+    box-shadow: 0 14px 40px #0004, 0 2px 8px #0002;
+    background: var(--tct-bg);
+    backdrop-filter: blur(28px) saturate(115%);
+    color: var(--tct-ink);
+    font: 14px/1.5 system-ui, "Microsoft YaHei", sans-serif;
+    text-shadow: none;
+    text-align: left;
+    padding: 14px;
+    overflow: hidden auto;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--tct-stroke) transparent;
+}
+:is(#tct-panel, #tct-modes, #tct-toast, #tct-handoff)[hidden], #tct-panel [hidden] { display: none !important; }
+:is(#tct-panel, #tct-modes) *, .tct-mode-switch * { box-sizing: border-box; }
+:is(#tct-panel, #tct-modes, #tct-extension-mode-box) :is(button, input, select, textarea) {
+    font: inherit;
+    text-shadow: none;
+    color: inherit;
+    box-shadow: none;
+    margin: 0;
+}
+:is(#tct-panel, #tct-modes, #tct-extension-mode-box) :is(button, input, select, textarea):focus-visible {
+    outline: 2px solid var(--tct-accent);
+    outline-offset: -2px;
+}
+:is(#tct-modes, #tct-panel) .tct-button, :is(#tct-modes, #tct-extension-mode-box) .tct-mode-switch button {
+    appearance: none;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    line-height: 1.35;
+    text-align: center;
+    cursor: pointer;
+    min-height: 34px;
+    padding: 6px 10px;
+    border: 1px solid var(--tct-stroke);
+    border-radius: 9px;
+    color: inherit;
+    background: var(--tct-wash);
+    touch-action: manipulation;
+    max-width: 100%;
+    font-size: 13px;
+    white-space: normal;
+}
+:is(#tct-panel, #tct-modes) .tct-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 12px;
+}
+:is(#tct-panel, #tct-modes) .tct-heading {
+    flex: 1;
+    min-width: 0;
+    font-size: 17px;
+    font-weight: 650;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+:is(#tct-panel, #tct-modes) .tct-icon-button {
+    min-width: 34px;
+    padding: 4px;
+    font-size: 20px;
+    background: transparent;
+    border-color: transparent;
+}
+#tct-panel .tct-icon {
+    width: 20px;
+    height: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.6;
+    stroke-linecap: round;
+}
+#tct-panel .tct-add, #tct-panel .tct-icon-button[aria-expanded="true"] {
+    background: var(--tct-accent-wash);
+    color: var(--tct-accent);
+    border-color: var(--tct-accent-stroke);
+}
+#tct-panel .tct-search-bar { display: flex; gap: 8px; margin: 10px 0; }
+#tct-panel :is(#tct-search, #tct-session-search, #tct-sort, #tct-diagnostic-text) {
+    min-width: 0;
+    width: 100%;
+    padding: 8px 10px;
+    min-height: 38px;
+    border: 1px solid var(--tct-stroke);
+    border-radius: 9px;
+    background: var(--tct-wash);
+    color: inherit;
+    font-size: 14px;
+}
+#tct-panel #tct-sort { flex: none; width: auto; max-width: 47%; cursor: pointer; }
+#tct-panel #tct-sort option { background: var(--tct-bg); color: var(--tct-ink); }
+#tct-panel #tct-diagnostic-text { min-height: 200px; resize: vertical; }
+#tct-panel #tct-session-search { margin: 0 0 9px; }
+#tct-panel :is(.tct-session-list, #tct-character-list, #tct-history-list) { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; }
+#tct-panel :is(.tct-character-choice, .tct-session-row) { display: flex; gap: 4px; align-items: center; min-width: 0; }
+#tct-panel .tct-character-choice { border-bottom: 1px solid var(--tct-stroke); padding-bottom: 5px; }
+#tct-panel .tct-character-choice:last-child { border: 0; }
+#tct-panel .tct-character-choice > button:first-child, #tct-panel .tct-session-open {
+    flex: 1 1 auto;
+    gap: 10px;
+    min-width: 0;
+    padding: 7px 8px;
+    background: transparent;
+    border-color: transparent;
+    justify-content: flex-start;
+    text-align: left;
+}
+#tct-panel .tct-character-choice > button:last-child { font-size: 12px; padding: 7px 9px; }
+#tct-panel .tct-portrait {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    color: var(--tct-accent);
+    background: var(--tct-accent-wash);
+    font-weight: 600;
+}
+#tct-panel .tct-portrait img { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+#tct-panel :is(.tct-character-copy, .tct-session-copy, .tct-title, .tct-name, .tct-chat-name, .tct-preview, .tct-status, .tct-history-name, .tct-muted) {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    white-space: nowrap;
+}
+#tct-panel :is(.tct-character-copy, .tct-session-copy) { flex: 1; line-height: 1.5; }
+#tct-panel :is(.tct-name, .tct-character-copy, .tct-history-name) { font-size: 14px; font-weight: 600; }
+#tct-panel :is(.tct-muted, .tct-preview, .tct-status, .tct-chat-name) { font-weight: 400; font-size: 12px; opacity: .76; }
+#tct-panel p.tct-muted { white-space: normal; }
+#tct-panel #tct-history-list .tct-button { display: flex; flex-direction: column; align-items: stretch; text-align: left; padding: 10px 12px; }
+#tct-panel .tct-load-more { width: 100%; }
+#tct-panel .tct-overview, #tct-panel .tct-section-label, #tct-panel .tct-footer {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    margin: 9px 0;
+}
+#tct-panel .tct-overview { justify-content: flex-start; margin: 0 0 14px; }
+#tct-panel .tct-section-label { opacity: .8; }
+#tct-panel .tct-ready-count { color: var(--tct-good); }
+#tct-panel .tct-footer { margin: 12px 0 0; }
+#tct-panel .tct-footer button { color: inherit; background: transparent; }
+#tct-panel .tct-card { border-radius: 11px; border: 1px solid var(--tct-stroke); padding-right: 4px; }
+#tct-panel .tct-card.tct-active { background: var(--tct-accent-wash); border-color: var(--tct-accent-stroke); }
+#tct-panel .tct-card[data-unread="true"] .tct-status { color: var(--tct-good); opacity: 1; }
+#tct-panel .tct-card[data-busy="true"] .tct-status { color: var(--tct-accent); opacity: 1; }
+#tct-panel .tct-card[data-busy="true"] .tct-portrait { outline: 2px solid var(--tct-accent); outline-offset: 2px; }
+#tct-panel .tct-title { display: flex; align-items: center; gap: 6px; }
+#tct-panel :is(.tct-current, .tct-completed) { color: var(--tct-accent); font-size: 11px; flex: none; }
+#tct-panel .tct-completed { color: var(--tct-good); }
+#tct-panel :is(.tct-error, .tct-danger), #tct-panel .tct-card[data-state="error"] .tct-status { color: var(--tct-error); }
+#tct-panel :is(.tct-actions, .tct-menu) { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 8px; }
+#tct-panel .tct-actions { padding-top: 0; }
+#tct-panel .tct-menu { padding-inline: 0; }
+#tct-panel .tct-menu > button { flex: 1 1 45%; }
+
+#tct-extension-settings .tct-version { opacity: .65; font-weight: normal; margin-left: 6px; }
+#tct-extension-mode-box { margin-block: 10px 14px; }
+.tct-mode-switch, .tct-mode-options { display: grid; gap: 9px; grid-template-columns: minmax(0, 1fr); }
+:is(#tct-modes, #tct-extension-mode-box) .tct-mode-switch .tct-mode-choice {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 9px;
+    align-items: center;
+    justify-content: flex-start;
+    text-align: left;
+    padding: 12px;
+    border-radius: 11px;
+}
+.tct-mode-choice strong { font-size: 15px; }
+.tct-mode-choice :is(span, em, small), .tct-mode-notice, .tct-mode-feedback { font-size: 12px; font-style: normal; }
+.tct-mode-choice em { margin-left: auto; }
+.tct-mode-choice small { flex: 1 0 100%; line-height: 1.65; opacity: .85; }
+.tct-mode-choice span, .tct-mode-notice { opacity: .8; }
+:is(#tct-modes, #tct-extension-mode-box) .tct-mode-switch .tct-mode-choice[aria-pressed="true"] {
+    border-color: var(--tct-accent-stroke);
+    background: var(--tct-accent-wash);
+}
+.tct-mode-choice[aria-pressed="true"] :is(strong, em) { color: var(--tct-accent); }
+.tct-mode-switch .tct-reopen { display: flex; align-items: center; gap: 7px; font-size: 13px; margin: 4px 0 0; cursor: pointer; }
+:is(#tct-modes, #tct-extension-mode-box) .tct-mode-switch .tct-apply-mode {
+    min-height: 38px;
+    background: var(--tct-accent);
+    color: var(--tct-bg);
+    font-weight: 600;
+}
+:is(#tct-modes, #tct-extension-mode-box) .tct-mode-switch .tct-apply-mode:disabled {
+    cursor: default;
+    color: var(--tct-ink);
+    background: var(--tct-wash);
+    opacity: .65;
+    font-weight: 400;
+}
+.tct-mode-feedback:empty { display: none; }
+.tct-mode-feedback { color: var(--tct-error); }
+#tct-toast {
+    z-index: 2147483200;
+    transform: translateX(-50%);
+    pointer-events: none;
+    padding: 10px 15px;
+    border-radius: 12px;
+}
+body[data-tct-handoff="true"] :is(#send_but, #mes_stop) { visibility: hidden !important; pointer-events: none !important; }
+#tct-handoff {
+    pointer-events: none;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    overflow: visible;
+    border: 2px solid var(--tct-stroke);
+}
+#tct-handoff::before {
+    display: block;
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border: 2px solid transparent;
+    border-top-color: var(--tct-accent);
+    border-radius: 50%;
+    animation: tct-tabs-loading 1s linear infinite;
+}
+#tct-handoff span {
+    position: absolute;
+    right: 0;
+    bottom: 36px;
+    white-space: nowrap;
+    background: var(--tct-bg);
+    padding: 5px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+}
+@media (hover: hover) {
+    :is(#tct-panel, #tct-modes) button.tct-button:not(:disabled):hover, #tct-panel .tct-character-choice button:first-child:hover,
+    #tct-panel .tct-session-open:hover, #tct-panel .tct-footer button:hover, .tct-mode-options .tct-mode-choice:hover { background: var(--tct-accent-wash); }
+}
+@media (max-width: 560px) {
+    :is(#tct-panel, #tct-modes) { padding: 11px; }
+    #tct-panel :is(#tct-search, #tct-session-search) { font-size: 16px; }
+    html.tct-actions-bottom #chat .mes_block > .ch_name > .mes_buttons .mes_button { padding: 6px; }
+    html.tct-actions-bottom #chat .mes_block > .ch_name > .mes_buttons .extraMesButtons { gap: 2px; }
+    html.tct-actions-bottom #chat .mes_block > .ch_name > .mes_buttons .extraMesButtons .mes_button { padding-inline: 4px; }
+    html.tct-actions-bottom #chat .mes_block > .ch_name > .mes_buttons > .mes_edit { align-self: flex-end; }
+}
+@media (prefers-reduced-motion: reduce) { #tct-handoff::before { animation: none; } }

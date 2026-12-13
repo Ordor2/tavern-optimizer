@@ -1,0 +1,12 @@
+{
+  "display_name": "酒馆优化",
+  "description": "适配 SillyTavern 和 Luker 的并行聊天标签栏，支持共享连接、后台回复和新标签分支。",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "Tavern Optimizer · based on Parallel Tavern",
+  "version": "1.1.1",
+  "auto_update": false
+}
