@@ -12,7 +12,7 @@ const KEY = 'tavern_optimizer';
 const CONTROLLER = '__TAVERN_OPTIMIZER__';
 const nativeProxyModules = new WeakMap();
 const profileInstances = new WeakMap();
-const VERSION = '1.1.1';
+const VERSION = '1.2.0';
 
 // One-time import. Do not share mutable objects or credentials with another extension.
 function initialSettings(previous) {
@@ -480,7 +480,7 @@ async function initialize() {
             nativeCore: core, regexEngine, installProfiles: (win, options) => window.__TCT_INSTALL_CHARACTER_PROFILES__(win, options), account: getCurrentUserHandle() });
     } else {
         const { start } = await import('./multi-page.js');
-        start(window);
+        start(window, getCurrentUserHandle());
     }
     const toRestore = takeTabList(window, getCurrentUserHandle(), runningMode);
     if (toRestore.length && settings.parallelEnabled) {

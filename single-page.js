@@ -1,11 +1,12 @@
-/* 酒馆优化 1.1.1 · SillyTavern / Luker 单页面后台生成。
+/* 酒馆优化 1.2.0 · SillyTavern / Luker 单页面后台生成。
  * 保留原生请求、WebSocket 通道与服务端任务，分离前台读取和后台接收。
  * 写回使用宿主聊天接口，切回对话时补齐原生消息处理。 */
-import { createSessionTabs, createSessionFilter, newChatName, showCharacterRows } from './session-tabs.js';
+import { createSessionTabs, newChatName, showCharacterRows } from './session-tabs.js';
+import { createChatLibrary, createSessionFilter, elapsedTime } from './chat-library.js';
 
 import { createTabPanel } from './panel.js';
-import { createLukerDelivery, rememberDeliveryHeaders } from './luker.js';
-const VERSION = '1.1.1';
+import { createLukerDelivery, readLukerWriteAck, rememberDeliveryHeaders } from './luker.js';
+const VERSION = '1.2.0';
 const KEY = '__TAVERN_OPTIMIZER__';
 
 const STORE_LIMIT = 1500000;
@@ -420,6 +421,7 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
                 if (size + body.length > STORE_LIMIT) { omitted++; continue; }
                 size += body.length;
                 list.push({ id: job.id, key: job.key, avatar: job.avatar, name: job.name, chatId: job.chatId, type: job.type, sig: job.sig,
+                    bgUnconfirmed: !!job.bgUnconfirmed,
                     head: job.head, created: job.created, saveFailed: !!job.saveFailed, awaitingNativeSave: !!job.awaitingNativeSave, baseLength: job.baseLength, cont: job.bgWritten ? null : job.cont, regenOld: job.regenOld, swipeIndex: job.swipeIndex, finishedAt: job.finishedAt, truncated: !!job.truncated, bgWritten: !!job.bgWritten, bgIndex: job.bgIndex, startedAt: job.startedAt, body });
             }
             if (list.length) host.localStorage.setItem(STORE, JSON.stringify(list));
@@ -754,7 +756,7 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
     const nativeFetch = host.fetch;
     const delivery = createLukerDelivery(host, nativeCore, nativeFetch, sessions);
     function parallelFetch(input, init) {
-        let saveKey = null, metaOnly = false;
+        let saveKey = null, metaOnly = false, expectedAppends = null;
         try {
             const url = new URL(typeof input === 'string' ? input : input?.url || String(input), host.location.href);
             // A slow preflight runs before the native busy flag in SillyTavern.
@@ -779,6 +781,11 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
                     notify('这份聊天仍在并行标签中使用，请先处理回复或关闭对应标签。');
                     return Promise.resolve(new host.Response(JSON.stringify({ error: true }), { status: 409, headers: { 'Content-Type': 'application/json' } }));
                 }
+                const deleted = url.pathname.endsWith('/delete') && library.trackDeletion(body);
+                if (deleted) return nativeFetch.call(host, input, init).then(async response => {
+                    if (response.ok) await deleted(response);
+                    return response;
+                });
             }
             const route = url.origin === host.location.origin && /\/api\/chats\/(save|save-metadata|append|patch|meta(?:\/patch)?)$/.exec(url.pathname);
             if (route && String(init?.method || input?.method || 'GET').toUpperCase() === 'POST') {
@@ -787,6 +794,7 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
                     try {
                         const body = JSON.parse(init.body);
                         if (!metaOnly && host.__TCT_BRANCH__?.matches(body)) return host.__TCT_BRANCH__.recordSave(init, options => nativeFetch.call(host, input, options));
+                        if (route[1] === 'append') expectedAppends = body.messages?.length || 0;
                         if (typeof body.avatar_url === 'string' && typeof body.file_name === 'string') saveKey = body.avatar_url + '\n' + body.file_name;
                     } catch { /* compressed body uses native current-chat snapshot */ }
                 }
@@ -814,8 +822,12 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
                 } else { nativeSaveFailures.delete(saveKey); if (job) { job.saveFailed = false; job.awaitingNativeSave = false; } }
             };
             const previous = nativeSaveChains.get(saveKey) || Promise.resolve();
-            const request = previous.catch(() => {}).then(() => nativeFetch.call(host, input, init)).then(response => {
-                note(response.ok ? null : new Error('聊天保存失败（HTTP ' + response.status + '）')); return response;
+            const request = previous.catch(() => {}).then(() => nativeFetch.call(host, input, init)).then(async response => {
+                if (!response.ok) note(new Error('聊天保存失败（HTTP ' + response.status + '）'));
+                else if (!metaOnly && typeof nativeCore?.getLastLukerGenerationIdForApi === 'function' && !await readLukerWriteAck(response, expectedAppends)) {
+                    note(new Error('未能确认酒馆保存了这次回复'));
+                } else note(null);
+                return response;
             }, error => { note(error); throw error; });
             nativeSaveChains.set(saveKey, request);
             return request.finally(() => { if (nativeSaveChains.get(saveKey) === request) nativeSaveChains.delete(saveKey); });
@@ -1290,7 +1302,7 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
     // ===== 后台写入：回复收完（以及生成途中定时）直接存进那份没打开的聊天文件 =====
     const bgEnabled = () => isOn() && settings.backgroundWrite !== false && !bgBlocked;
     function bgEligible(job, final) {
-        if (disposed || !bgEnabled() || !jobs.has(job.id) || job.bgSkip) return false;
+        if (disposed || !bgEnabled() || !jobs.has(job.id) || job.bgSkip || job.bgUnconfirmed) return false;
         if (job.attached || job.detaching || job.pendingDetach || job.mismatch) return false;
         if (job.key === curKey || switching) return false;            // 打开着的聊天由酒馆自己写
         if (!job.head || job.failure || job.head.status >= 400 || (final && jobError(job))) return false;
@@ -1370,6 +1382,13 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
                 if (reason === 'integrity') throw Object.assign(new Error('聊天文件在别处被改动'), { changed: true });
                 throw Object.assign(new Error(`保存聊天失败（HTTP ${write.status}）`), { unsupported: [404, 405, 501].includes(write.status) });
             }
+            if (typeof nativeCore?.getLastLukerGenerationIdForApi === 'function' && !await readLukerWriteAck(write)) {
+                // A write with a missing receipt may have reached disk. Keep
+                // the response and reconcile by job marker when opened.
+                job.bgUnconfirmed = true; persist(); queueRender();
+                log('bg:unconfirmed', { s: sid(job.key) });
+                return false;
+            }
             job.bgLength = length; job.bgIndex = index; job.created = true; job.bgFails = 0; bgFailures = 0;
             if (final) { job.bgWritten = true; persist(); }
             log(final ? 'bg:written' : 'bg:progress', { s: sid(job.key), index, chars: length, type: job.type });
@@ -1382,6 +1401,9 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
                 job.bgFails = (job.bgFails || 0) + 1;
                 if (job.bgFails >= 2) job.bgSkip = true;
                 if (error.unsupported || ++bgFailures >= 3) { bgBlocked = String(error.message).slice(0, 120); log('bg:blocked', { why: bgBlocked }); }
+            }
+            if (final && (job.bgSkip || bgBlocked)) {
+                job.bgUnconfirmed = true; persist(); queueRender();
             }
             return false;
         } finally { bgActive--; bgWriter = null; }
@@ -1946,7 +1968,9 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
     handoffIndicator.setAttribute('role', 'status'); handoffIndicator.setAttribute('aria-live', 'polite');
     const handoffLabel = element('span'); handoffIndicator.append(handoffLabel);
     doc.body.append(handoffIndicator);
-    const filter = createSessionFilter(panel);
+    const library = createChatLibrary(host, { account, panel, notify, render });
+    teardown.push(library.dispose);
+    on(events.CHAT_RENAMED, data => { library.rename(data); queueRender(); });
     const tabs = createSessionTabs(host, {
         mode: 'low-memory',
         chooseMode: () => {
@@ -1961,6 +1985,15 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
         },
     });
     teardown.push(tabs.dispose);
+    const filter = createSessionFilter(panel, tabs);
+    function jobProgress(job) {
+        if (!job?.bytes) return '等首字';
+        if (wholeBody(job)) return '接收中';
+        // Once text arrives we need no more preview parsing for the strip.
+        if (job.previewState?.out?.text) return '';
+        const got = parsed(job);
+        return got.tools ? '工具中' : got.text ? '' : got.reasoning ? '思考中' : '等首字';
+    }
     function refreshTabs() {
         const visible = isOn();
         const items = [];
@@ -1970,17 +2003,20 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
             const queued = !here && target?.avatar === session.avatar && target.chatId === session.chatId;
             const busy = job?.status === 'running' || (here && isGenerating());
             const saving = nativeSaveChains.has(session.key) || (here && nativeSaving?.() === true);
-            const pending = nativeSaveFailures.has(session.key) || job?.saveFailed || job?.awaitingNativeSave;
-            const state = busy ? 'running' : saving ? 'saving' : pending ? 'pending'
-                : job && !job.attached && (job.mismatch || jobError(job)) ? 'error' : '';
+            const pending = nativeSaveFailures.has(session.key) || job?.saveFailed || job?.awaitingNativeSave || job?.bgUnconfirmed;
+            const failed = job && !job.attached && (job.mismatch || job.formatBlocked || jobError(job));
+            const state = busy ? 'running' : saving ? 'saving' : pending ? 'pending' : failed ? 'error' : '';
+            const progress = !queued && busy && (job?.status === 'running' ? jobProgress(job) : building?.key === session.key ? '准备中' : '');
             items.push({
                 id: session.key, name: session.name, chat: session.chatId, avatar: session.avatar,
+                alias: library.alias(session.avatar, session.chatId), busy, progress: progress || '',
+                issue: !!(nativeSaveFailures.has(session.key) || job?.saveFailed || job?.bgUnconfirmed || failed || job?.truncated),
                 state: queued ? 'switching' : state, unread: session.unread, draft: here ? !!doc.getElementById('send_textarea')?.value : drafts.has(session.key),
                 canClose: !queued && !switching && !busy && !saving && !pending && (!job || job.bgWritten)
                     && (!here || (sessions.size > 1 && !job && !editingMessage() && !nativeStream())),
             });
         }
-        tabs.update({ visible, win: host, selected: curKey, items });
+        tabs.update({ visible, win: host, selected: curKey, items, transitioning: switching });
     }
     teardown.push(() => { doc.body.removeAttribute('data-tct-handoff'); handoffIndicator.remove(); });
 
@@ -2021,7 +2057,7 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
     const draftInput = doc.getElementById('send_textarea');
     let hasDraft = !!draftInput?.value;
     const updateDraft = () => {
-        if (hasDraft !== !!draftInput.value) { hasDraft = !!draftInput.value; refreshTabs(); }
+        if (hasDraft !== !!draftInput.value) { hasDraft = !!draftInput.value; refreshTabs(); if (panelOpen && !pickerOpen) filter.refresh(); }
     };
     draftInput?.addEventListener('input', updateDraft);
     teardown.push(() => draftInput?.removeEventListener('input', updateDraft));
@@ -2053,20 +2089,23 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
         if (sure) node.classList.add('tct-danger');
         return node;
     }
-    function stateOf(session, detail = true) {
+    function stateOf(session) {
         const job = session.job, here = session.key === curKey;
         if (nativeSaveFailures.has(session.key) && job?.status !== 'running') {
             return { state: 'error', label: here ? '保存失败 · 点右侧“…”重试' : '保存失败 · 请切回处理' };
         }
         if (job?.status === 'running') {
-            if (!detail) return { state: 'busy', busy: true, label: '' };
-            if (here && job.attached && !job.detaching && !job.pendingDetach) return { state: 'busy', busy: true, label: '正在回复…' };
+            const foreground = here && job.attached && !job.detaching && !job.pendingDetach;
             const got = parsed(job);
-            if (got.tools) return { state: 'busy', busy: true, label: '后台生成中 · 正在接收工具调用' };
-            if (!got.text && !got.reasoning && job.head && wholeBody(job)) return { state: 'busy', busy: true, label: job.bytes ? `后台生成中 · 非流式·已接收 ${Math.max(1, Math.round(job.bytes / 1024))} KB` : '后台生成中 · 非流式·接收中' };
-            return { state: 'busy', busy: true, label: got.text ? `后台生成中 · 已收到 ${got.text.length} 字` : got.reasoning ? `后台生成中 · 正在思考（${got.reasoning.length} 字）` : '后台生成中 · 等待首个字' };
+            const prefix = foreground ? '正在回复' : '后台生成中';
+            const detail = got.tools ? '接收工具调用' : got.text ? '已收到 ' + got.text.length + ' 字'
+                : got.reasoning ? '思考中（' + got.reasoning.length + ' 字）'
+                : job.bytes && wholeBody(job) ? '非流式 · 已接收 ' + Math.max(1, Math.round(job.bytes / 1024)) + ' KB'
+                : '等待首个字';
+            return { state: 'busy', busy: true, label: [prefix, detail, elapsedTime(job.startedAt)].filter(Boolean).join(' · ') };
         }
         if (job && (!job.attached || job.detaching || job.pendingDetach)) {
+            if (job.bgUnconfirmed) return { state: 'error', label: here ? '核对后台保存结果…' : '后台保存未确认 · 请切回检查' };
             if (job.formatBlocked) return { state: 'done', label: '请恢复原接口和流式设置后再切回' };
             if (job.mismatch) return { state: 'error', label: '未自动写入 · 点右侧“…”处理' };
             if (jobError(job)) return { state: 'error', label: '生成失败 · 切回查看原因' };
@@ -2111,7 +2150,7 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
         const focused = doc.activeElement && doc.activeElement !== panel && panel.contains(doc.activeElement) ? focusMark(doc.activeElement) : null;
         // 先填内容再定位：面板高度随内容变化，按旧高度定位会把下半截推到屏幕外。
         if (!panelOpen || pickerOpen || !isOn()) filter.reset();
-        if (panelOpen) buildPanel();
+        if (!library.editing(panelOpen && !pickerOpen && isOn()) && panelOpen) buildPanel();
         if (focused && !panel.contains(doc.activeElement)) restoreFocus(focused);
         updateHandoff();
     }
@@ -2128,24 +2167,19 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
     }
     function buildPanel() {
         if (pickerOpen) { if (picker.parentNode !== panel) panel.replaceChildren(picker); return; }
-        const finishFilter = filter.prepare();
-        panel.replaceChildren();
+        const content = doc.createDocumentFragment();
         const row = element('div', 'tct-row');
         const heading = element('span', 'tct-heading', '全部对话');
         const add = button('＋ 打开对话', showPicker, '打开对话'); add.classList.add('tct-add');
         row.append(heading, add, iconButton('收起', 'minus', () => { panelOpen = false; render(); }));
-        panel.append(row);
+        content.append(row);
         const all = [...sessions.values()];
-        const overview = element('div', 'tct-overview');
         if (storageStatus.state === 'failed' || storageStatus.state === 'limited') {
-            panel.append(element('p', 'tct-error tct-storage-warning', storageStatus.state === 'failed'
+            content.append(element('p', 'tct-error tct-storage-warning', storageStatus.state === 'failed'
                 ? '后台回复未能保存到本设备，刷新后可能丢失。请先切回写入或复制回复。'
                 : `有 ${storageStatus.omitted} 条后台回复超过本地保存容量，刷新后可能丢失。请先切回写入或复制回复。`));
         }
-        overview.append(element('span', 'tct-live-count', `${all.filter(s => stateOf(s, false).busy).length} 正在回复`), element('span', 'tct-ready-count', `${all.filter(s => s.unread).length} 待查看`));
-        panel.append(overview);
-        const section = element('div', 'tct-section-label', '对话'); section.append(element('span', '', `已打开 ${sessions.size} 个`)); panel.append(section);
-        const list = element('div', 'tct-session-list'); panel.append(list);
+        const list = element('div', 'tct-session-list'); content.append(list);
         if (!all.length) list.append(element('p', 'tct-muted', current().group ? '群聊暂不支持并行。打开一个单角色聊天后即可使用。' : '打开一个角色聊天后，这里会出现会话。'));
         for (const session of all) {
             const here = session.key === curKey, status = stateOf(session), job = session.job;
@@ -2175,14 +2209,15 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
                 if (job?.bgWritten && !here) controls.append(element('span', 'tct-muted', '回复已存入聊天，切回即可看'));
                 if (!here) controls.append(job && !job.bgWritten ? confirmButton('关闭会话', job.status === 'running' ? '后台回复会被丢弃，再点确认' : '未写回的回复会被丢弃，再点确认', 'close:' + session.key, () => closeSession(session)) : button('关闭会话', () => closeSession(session)));
                 if (here && sessions.size > 1 && !job && !status.busy && !controls.childElementCount) controls.append(button('关闭当前标签', () => void closeTab(session.key)));
+                const parent = here && !switching && ctx().chatMetadata?.main_chat;
+                library.addActions(controls, tabs.item(session.key), parent, (avatar, chatId) => void openSession({ avatar, chatId }));
                 if (!controls.childElementCount) controls.append(element('span', 'tct-muted', '这是当前对话'));
                 card.append(controls);
             }
             list.append(card);
         }
-        finishFilter(list);
         const footer = element('div', 'tct-footer');
-        footer.append(button('关闭并行', () => setEnabled(false)), element('span', '', '单页面'), button('更多', () => { menuOpen = !menuOpen; render(); })); panel.append(footer);
+        footer.append(button('关闭并行', () => setEnabled(false)), element('span', '', '单页面'), button('更多', () => { menuOpen = !menuOpen; render(); })); content.append(footer);
         if (menuOpen) {
             const menu = element('div', 'tct-menu');
             const theme = button('夜间模式：' + (nightMode ? '开启' : '关闭'), () => setNightMode(!nightMode), '夜间模式');
@@ -2194,8 +2229,9 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
                 render();
             }, '完成提示音');
             sound.setAttribute('role', 'switch'); sound.setAttribute('aria-checked', String(soundEnabled));
-            menu.append(theme, sound, button('复制诊断', () => void exportDiagnostics())); panel.insertBefore(menu, footer);
+            menu.append(theme, sound, button('复制诊断', () => void exportDiagnostics())); content.insertBefore(menu, footer);
         }
+        filter.show(content, list);
     }
     function refreshLive() {
         if (disposed || !isOn() || pointerActive || doc.hidden) return;
@@ -2210,7 +2246,8 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
         settle(); updateTabs();
         if (deferredSwitch && readyToSwitch()) resumeSwitch(deferredSwitch);
         if (!panelOpen || pickerOpen) return;
-        for (const card of panel.querySelectorAll('.tct-card[data-session]')) {
+        filter.refresh();
+        for (const card of panel.querySelectorAll('.tct-card[data-session]:not([hidden])')) {
             const session = sessions.get(card.dataset.session);
             if (!session) continue;
             const status = stateOf(session);
@@ -2294,13 +2331,8 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
             const times = new Map(chats.map(chat => [chat, historyTime(chat)]));
             chats.sort((a, b) => (times.get(b) - times.get(a)) || b.file_name.localeCompare(a.file_name));
             list.replaceChildren();
-            for (const chat of chats) {
-                const name = chat.file_name.replace(/\.jsonl$/i, '');
-                const item = button('', () => void openSession({ avatar: character.avatar, chatId: name }), name);
-                item.append(element('span', 'tct-history-name', name), element('span', 'tct-muted', `${chat.last_mes || ''}${chat.mes ? ' · ' + String(chat.mes).replace(/\s+/g, ' ').slice(-90) : ''}`));
-                list.append(item);
-            }
-            if (!chats.length) list.append(element('p', 'tct-muted', '暂无其他聊天记录，可返回打开最近聊天。'));
+            if (chats.length) library.history(list, character, chats, name => void openSession({ avatar: character.avatar, chatId: name }));
+            else list.append(element('p', 'tct-muted', '暂无其他聊天记录，可返回打开最近聊天。'));
             ui.position();
         } catch (error) {
             if (!list.isConnected || !pickerOpen) return;

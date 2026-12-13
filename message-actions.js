@@ -141,6 +141,24 @@ export function installBranching(owner) {
     };
     window.addEventListener('click', click, true);
     window.addEventListener('keydown', keydown, true);
+    // Both hosts trigger a synthetic textarea click shortly after CHAT_LOADED
+    // to focus the composer. If a user already opened a message menu, that
+    // click would reach the document's outside-click handler and close it.
+    const c = context(), loaded = (c.eventTypes || c.event_types)?.CHAT_LOADED;
+    const input = window.jQuery?.('#send_textarea');
+    let loadedAt = 0;
+    const onLoaded = () => { loadedAt = Date.now(); };
+    const keepMenu = event => {
+        if (!event.isTrigger || event.originalEvent || Date.now() - loadedAt > 1000) return;
+        if (document.querySelector('#chat .extraMesButtons.visible') && enabled()) {
+            event.preventDefault();
+            event.stopPropagation();
+        }
+    };
+    if (loaded && input?.length) {
+        c.eventSource.on(loaded, onLoaded);
+        input.on('click.tctMessageMenu', keepMenu);
+    }
     const command = context().SlashCommandParser?.commands?.['branch-create'];
     const original = command?.callback;
     async function createCommand(args, text) {
@@ -151,6 +169,11 @@ export function installBranching(owner) {
     return () => {
         window.removeEventListener('click', click, true);
         window.removeEventListener('keydown', keydown, true);
+        if (loaded && input?.length) {
+            input.off('click.tctMessageMenu', keepMenu);
+            if (c.eventSource.removeListener) c.eventSource.removeListener(loaded, onLoaded);
+            else c.eventSource.off?.(loaded, onLoaded);
+        }
         if (command?.callback === createCommand) command.callback = original;
     };
 }

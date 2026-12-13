@@ -167,7 +167,7 @@ html[data-tct-branching] #chat .mes_create_branch { cursor: progress; opacity: .
     border-color: var(--tct-accent-stroke);
 }
 #tct-panel .tct-search-bar { display: flex; gap: 8px; margin: 10px 0; }
-#tct-panel :is(#tct-search, #tct-session-search, #tct-sort, #tct-diagnostic-text) {
+#tct-panel :is(#tct-search, #tct-session-search, #tct-history-search, #tct-alias-input, #tct-sort, #tct-diagnostic-text) {
     min-width: 0;
     width: 100%;
     padding: 8px 10px;
@@ -181,7 +181,32 @@ html[data-tct-branching] #chat .mes_create_branch { cursor: progress; opacity: .
 #tct-panel #tct-sort { flex: none; width: auto; max-width: 47%; cursor: pointer; }
 #tct-panel #tct-sort option { background: var(--tct-bg); color: var(--tct-ink); }
 #tct-panel #tct-diagnostic-text { min-height: 200px; resize: vertical; }
-#tct-panel #tct-session-search { margin: 0 0 9px; }
+#tct-panel .tct-session-tools { display: grid; gap: 8px; margin-bottom: 10px; }
+#tct-panel .tct-filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+#tct-panel .tct-filter {
+    min-width: 0;
+    padding-inline: 8px;
+    border-radius: 8px;
+    white-space: nowrap;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+#tct-panel .tct-filters .tct-filter { padding-inline: 0; gap: 4px; }
+#tct-panel .tct-filter span { font-weight: 600; font-size: 11px; }
+#tct-panel .tct-filter[aria-pressed="true"] {
+    background: var(--tct-accent-wash);
+    border-color: var(--tct-accent-stroke);
+    color: var(--tct-accent);
+}
+#tct-panel .tct-jump {
+    padding-inline: 7px;
+    color: var(--tct-good);
+    border-color: color-mix(in srgb, var(--tct-good) 40%, transparent);
+}
+#tct-panel #tct-alias-editor p { line-height: 1.5; margin: 8px 0 12px; }
+#tct-panel .tct-alias-actions { display: flex; gap: 6px; justify-content: flex-end; }
+#tct-panel .tct-alias-actions > :first-child:not(.tct-alias-cancel) { margin-right: auto; }
+#tct-panel .tct-has-alias { color: var(--tct-accent); opacity: 1; }
 #tct-panel :is(.tct-session-list, #tct-character-list, #tct-history-list) { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; }
 #tct-panel :is(.tct-character-choice, .tct-session-row) { display: flex; gap: 4px; align-items: center; min-width: 0; }
 #tct-panel .tct-character-choice { border-bottom: 1px solid var(--tct-stroke); padding-bottom: 5px; }
@@ -224,18 +249,14 @@ html[data-tct-branching] #chat .mes_create_branch { cursor: progress; opacity: .
 #tct-panel p.tct-muted { white-space: normal; }
 #tct-panel #tct-history-list .tct-button { display: flex; flex-direction: column; align-items: stretch; text-align: left; padding: 10px 12px; }
 #tct-panel .tct-load-more { width: 100%; }
-#tct-panel .tct-overview, #tct-panel .tct-section-label, #tct-panel .tct-footer {
+#tct-panel .tct-footer {
     display: flex;
     gap: 10px;
     align-items: center;
     justify-content: space-between;
     font-size: 12px;
-    margin: 9px 0;
+    margin: 12px 0 0;
 }
-#tct-panel .tct-overview { justify-content: flex-start; margin: 0 0 14px; }
-#tct-panel .tct-section-label { opacity: .8; }
-#tct-panel .tct-ready-count { color: var(--tct-good); }
-#tct-panel .tct-footer { margin: 12px 0 0; }
 #tct-panel .tct-footer button { color: inherit; background: transparent; }
 #tct-panel .tct-card { border-radius: 11px; border: 1px solid var(--tct-stroke); padding-right: 4px; }
 #tct-panel .tct-card.tct-active { background: var(--tct-accent-wash); border-color: var(--tct-accent-stroke); }
@@ -243,9 +264,10 @@ html[data-tct-branching] #chat .mes_create_branch { cursor: progress; opacity: .
 #tct-panel .tct-card[data-busy="true"] .tct-status { color: var(--tct-accent); opacity: 1; }
 #tct-panel .tct-card[data-busy="true"] .tct-portrait { outline: 2px solid var(--tct-accent); outline-offset: 2px; }
 #tct-panel .tct-title { display: flex; align-items: center; gap: 6px; }
-#tct-panel :is(.tct-current, .tct-completed) { color: var(--tct-accent); font-size: 11px; flex: none; }
+#tct-panel :is(.tct-current, .tct-completed, .tct-has-draft) { color: var(--tct-accent); font-size: 11px; flex: none; }
+#tct-panel .tct-has-draft { color: var(--tct-ink); background: var(--tct-wash); padding: 0 4px; border-radius: 4px; }
 #tct-panel .tct-completed { color: var(--tct-good); }
-#tct-panel :is(.tct-error, .tct-danger), #tct-panel .tct-card[data-state="error"] .tct-status { color: var(--tct-error); }
+#tct-panel :is(.tct-error, .tct-danger), #tct-panel .tct-card[data-issue="true"] .tct-status { color: var(--tct-error); opacity: 1; }
 #tct-panel :is(.tct-actions, .tct-menu) { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 8px; }
 #tct-panel .tct-actions { padding-top: 0; }
 #tct-panel .tct-menu { padding-inline: 0; }
@@ -293,6 +315,7 @@ html[data-tct-branching] #chat .mes_create_branch { cursor: progress; opacity: .
 .tct-mode-feedback { color: var(--tct-error); }
 #tct-toast {
     z-index: 2147483200;
+    width: max-content;
     transform: translateX(-50%);
     pointer-events: none;
     padding: 10px 15px;
@@ -333,7 +356,10 @@ body[data-tct-handoff="true"] :is(#send_but, #mes_stop) { visibility: hidden !im
 }
 @media (max-width: 560px) {
     :is(#tct-panel, #tct-modes) { padding: 11px; }
-    #tct-panel :is(#tct-search, #tct-session-search) { font-size: 16px; }
+    #tct-panel :is(#tct-search, #tct-session-search, #tct-history-search, #tct-alias-input) { font-size: 16px; }
+    #tct-panel .tct-row { gap: 5px; }
+    #tct-panel .tct-row .tct-button { padding-inline: 6px; }
+    #tct-panel .tct-filters .tct-filter { gap: 2px; }
     html.tct-actions-bottom #chat .mes_block > .ch_name > .mes_buttons .mes_button { padding: 6px; }
     html.tct-actions-bottom #chat .mes_block > .ch_name > .mes_buttons .extraMesButtons { gap: 2px; }
     html.tct-actions-bottom #chat .mes_block > .ch_name > .mes_buttons .extraMesButtons .mes_button { padding-inline: 4px; }

@@ -42,6 +42,15 @@ export function createTabPanel(host, mode, closePanel) {
         const box = strip()?.getBoundingClientRect();
         const bottom = y + height - 10;
         const top = Math.max(y + 6, Math.min((box?.bottom ?? 40) + (topFrame?.top || 0) + 6, bottom - Math.min(170, height * .6)));
+        let toastTop = bottom;
+        if (!toast.hidden) {
+            const input = win.document.getElementById('form_sheld');
+            const reserve = Math.min(height * .36, (input?.offsetHeight || 46) + 8);
+            toast.style.maxWidth = Math.min(500, width - 24) + 'px';
+            toast.style.left = x + width / 2 + 'px';
+            toastTop = Math.max(y + 6, bottom - reserve - toast.offsetHeight);
+            toast.style.top = toastTop + 'px';
+        }
         for (const popup of [panel, modes]) {
             if (popup.hidden) continue;
             const size = Math.min(386, width - 16);
@@ -49,14 +58,10 @@ export function createTabPanel(host, mode, closePanel) {
             popup.style.width = size + 'px';
             popup.style.left = Math.max(x + 8, Math.min(x + width - size - 8, left)) + 'px';
             popup.style.top = top + 'px';
-            popup.style.maxHeight = Math.max(70, bottom - top) + 'px';
-        }
-        if (!toast.hidden) {
-            const input = win.document.getElementById('form_sheld');
-            const reserve = Math.min(height * .36, (input?.offsetHeight || 46) + 8);
-            toast.style.maxWidth = Math.min(500, width - 24) + 'px';
-            toast.style.left = x + width / 2 + 'px';
-            toast.style.top = Math.max(y + 6, bottom - reserve - toast.offsetHeight) + 'px';
+            // On phones reserve a gap for the notice above the keyboard.
+            const room = !toast.hidden && toastTop - top >= 230 && left < x + (width + toast.offsetWidth) / 2 &&
+                left + size > x + (width - toast.offsetWidth) / 2 ? toastTop - 6 : bottom;
+            popup.style.maxHeight = Math.max(70, room - top) + 'px';
         }
     }
     function schedule() {
@@ -77,9 +82,11 @@ export function createTabPanel(host, mode, closePanel) {
             dismiss();
         };
         const escape = event => {
-            if ((modes.hidden && panel.hidden) || event.key !== 'Escape' || event.isComposing) return;
+            if ((modes.hidden && panel.hidden) || event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
             event.preventDefault();
             event.stopImmediatePropagation();
+            const cancel = panel.querySelector('.tct-alias-cancel');
+            if (cancel && !panel.hidden) { cancel.click(); return; }
             dismiss(true);
         };
         win.addEventListener('pointerdown', outside, true);
@@ -125,7 +132,7 @@ export function createTabPanel(host, mode, closePanel) {
             toast.hidden = false;
             position();
             host.clearTimeout(timer);
-            timer = host.setTimeout(() => { toast.hidden = true; }, 4800);
+            timer = host.setTimeout(() => { toast.hidden = true; schedule(); }, 4800);
         },
         dispose() {
             host.clearTimeout(timer); host.cancelAnimationFrame(animation);

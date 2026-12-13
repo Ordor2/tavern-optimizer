@@ -2,6 +2,81 @@
 // An ordinary user stop still aborts the real request. Transferring the
 // renderer only stops SillyTavern's current consumer of that response.
 const allowedHeaders = ['x-luker-request-id', 'x-luker-generation-id', 'x-luker-server-persisted'];
+
+// An HTTP 200 without a write acknowledgement (for example, truncated
+// JSON) is not evidence of persistence. Leave the native response intact.
+export async function readLukerWriteAck(response, expectedAppends = null) {
+    try {
+        const ack = await response.clone().json();
+        if (ack?.ok !== true || typeof ack.integrity !== 'string' || !ack.integrity.trim()) return null;
+        if (expectedAppends !== null && (!expectedAppends || ack.appended !== expectedAppends)) return null;
+        return ack;
+    } catch { return null; }
+}
+
+// In Luker a streaming reply is usually saved BEFORE MESSAGE_RECEIVED.
+// In SillyTavern, and for some Luker paths, the event happens first. Only
+// consume a verified write for this exact reply, in this window and round.
+export function createReplyReceipts(win) {
+    let round = null;
+    const sameChat = (context, body) => !context.groupId && body?.avatar_url &&
+        context.characters[context.characterId]?.avatar === body.avatar_url &&
+        (context.chatId || context.getCurrentChatId?.()) === body.file_name;
+    function capture(route, body) {
+        try {
+            const context = win.SillyTavern.getContext();
+            if (!sameChat(context, body)) return null;
+            const index = context.chat.length - 1, message = context.chat[index];
+            if (!message || message.is_user !== false || message.is_system) return null;
+            const wire = JSON.stringify(message);
+            if (route === 'patch') {
+                const matches = body.operations?.some(op => ['add', 'replace'].includes(op.op) &&
+                    ((op.path === '/' + index || op.path === '/-') && JSON.stringify(op.value) === wire ||
+                    op.path === '/' + index + '/mes' && op.value === message.mes));
+                if (!matches) return null;
+            } else {
+                const sent = route === 'append' ? body.messages?.at(-1) : body.chat?.[index + 1];
+                if (JSON.stringify(sent) !== wire) return null;
+            }
+            return { index, wire, avatar_url: body.avatar_url, file_name: body.file_name };
+        } catch { return null; }
+    }
+    function observe(path, body) {
+        const route = /\/api\/chats\/(save|append|patch)$/.exec(path)?.[1];
+        if (!route || typeof win.__TCT_CORE__?.getLastLukerGenerationIdForApi !== 'function') return null;
+        const owner = round;
+        const proof = owner && capture(route, body);
+        const count = route === 'append' ? body?.messages?.length || 0 : null;
+        const sequence = owner && ++owner.sequence;
+        if (owner) owner.proof = null;
+        return async response => {
+            const ack = await readLukerWriteAck(response, count);
+            if (!ack) return false;
+            if (proof && owner === round && owner.sequence === sequence) owner.proof = { ...proof, integrity: ack.integrity };
+            return true;
+        };
+    }
+    return {
+        begin() { round = { sequence: 0 }; },
+        end() { round = null; },
+        finish() {
+            const completed = round;
+            if (completed) win.setTimeout(() => { if (round === completed) round = null; }, 5000);
+        },
+        observe,
+        consumed(index, message) {
+            const proof = round?.proof;
+            round = null;
+            if (!proof || proof.index !== index) return false;
+            try {
+                const context = win.SillyTavern.getContext();
+                return sameChat(context, proof) && context.chatMetadata?.integrity === proof.integrity &&
+                    JSON.stringify(message) === proof.wire;
+            } catch { return false; }
+        },
+    };
+}
+
 export function rememberDeliveryHeaders(job, response) {
     const headers = {};
     for (const name of allowedHeaders) {

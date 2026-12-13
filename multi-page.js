@@ -1,13 +1,15 @@
 /* Each extra conversation runs the native pipeline in an isolated, same-origin document. */
-import { createSessionTabs, createSessionFilter, newChatName, showCharacterRows } from './session-tabs.js';
+import { createSessionTabs, newChatName, showCharacterRows } from './session-tabs.js';
+import { createChatLibrary, createSessionFilter, elapsedTime } from './chat-library.js';
 import { createTabPanel } from './panel.js';
 import { restoreMainChat } from './modes.js';
+import { createReplyReceipts } from './luker.js';
 
 const KEY = '__TAVERN_OPTIMIZER__';
-export function start(host) {
+export function start(host, account) {
     if (host !== host.top || host[KEY]) return host[KEY];
     const doc = host.document;
-    const VERSION = '1.1.1';
+    const VERSION = '1.2.0';
     let previousPageStage = null;
     let currentPageStage = null;
     try { previousPageStage = JSON.parse(host.sessionStorage.getItem('tavern-optimizer.last-stage') || 'null'); } catch {}
@@ -148,7 +150,8 @@ export function start(host) {
     });
     const { panel, picker, notify } = ui;
     teardown.push(ui.dispose);
-    const filter = createSessionFilter(panel);
+    const library = createChatLibrary(host, { account, panel, notify, render });
+    teardown.push(library.dispose);
     const tabs = createSessionTabs(host, {
         mode: 'multi-window',
         chooseMode: () => {
@@ -169,18 +172,22 @@ export function start(host) {
         },
     });
     teardown.push(tabs.dispose);
+    const filter = createSessionFilter(panel, tabs);
     function refreshTabs() {
         const visible = enabled;
         const items = [];
         if (visible) for (const s of sessions.values()) {
+            const busy = isGenerating(s), saving = isSaving(s), failed = saveFailed(s);
             const state = s.error ? 'error' : s.needsConfirmation ? 'confirm'
-                : !s.ready ? (s.queued ? 'waiting' : 'loading') : isGenerating(s) ? 'running'
-                : saveProtection(s)?.writeFailed ? 'pending' : isSaving(s) ? 'saving' : '';
+                : !s.ready ? (s.queued ? 'waiting' : 'loading') : busy ? 'running'
+                : failed ? 'pending' : saving ? 'saving' : '';
             items.push({
                 id: s.id, name: s.title, chat: s.chatId || s.targetChat || (s === main ? '选择角色开始' : ''),
                 avatar: s.avatar || s.targetAvatar, state, unread: s.unreadCompletion,
+                alias: library.alias(s.avatar || s.targetAvatar, s.chatId || s.targetChat),
+                busy, unavailable: !s.ready || !s.avatar || !s.chatId, issue: !!s.error || failed,
                 draft: s.ready && !!s.win?.document.getElementById('send_textarea')?.value,
-                canClose: s !== main && !isBusy(s) && !s.retryingSave,
+                canClose: s !== main && !busy && !saving && !s.retryingSave,
             });
         }
         tabs.update({ visible, win: sessions.get(activeId)?.win || host, selected: activeId, items });
@@ -215,9 +222,14 @@ export function start(host) {
         try { return session.win.__TCT_CORE__?.isChatSaving === true || saveProtection(session)?.pendingWrites > 0 || saveProtection(session)?.writeFailed === true; }
         catch { return false; }
     }
+    function saveFailed(session) {
+        const protection = saveProtection(session);
+        return !!protection?.writeFailed && !protection.pendingWrites && !session.retryingSave &&
+            !isGenerating(session) && !session.win?.__TCT_CORE__?.isChatSaving;
+    }
     function activityLabel(session) {
-        if (saveProtection(session)?.writeFailed) return '待保存或保存失败 · 回复仍在此窗口';
-        return isGenerating(session) ? '正在回复…' : isSaving(session) ? '正在保存…' : session.status;
+        if (saveFailed(session)) return '未确认保存 · 回复仍在此窗口';
+        return isGenerating(session) ? ['正在回复', elapsedTime(session.startedAt)].filter(Boolean).join(' · ') : isSaving(session) ? '正在保存…' : session.status;
     }
     function isBusy(session) {
         try {
@@ -382,24 +394,19 @@ export function start(host) {
         updateTabs();
         ui.update(panelOpen, pickerOpen);
         if (!panelOpen || pickerOpen || !enabled) filter.reset();
-        if (!panelOpen) return;
+        if (library.editing(panelOpen && !pickerOpen && enabled) || !panelOpen) return;
         if (pickerOpen) {
             if (picker.parentNode !== panel) panel.replaceChildren(picker);
             return; // Preserve the search input and focus during status refreshes.
         }
-        const finishFilter = filter.prepare();
-        panel.replaceChildren();
+        const content = doc.createDocumentFragment();
         const row = element('div', 'tct-row');
         const heading = element('span', 'tct-heading', '全部对话');
         row.append(heading);
         const add = button('＋ 打开对话', showPicker, '打开对话'); add.classList.add('tct-add'); row.append(add);
         row.append(iconButton('收起', 'minus', () => { panelOpen = false; render(); }));
-        panel.append(row);
-        const overview = element('div', 'tct-overview');
-        overview.append(element('span', 'tct-live-count', `${[...sessions.values()].filter(isGenerating).length} 正在回复`), element('span', 'tct-ready-count', `${[...sessions.values()].filter(s => s.unreadCompletion).length} 待查看`));
-        panel.append(overview);
-        const section = element('div', 'tct-section-label', '对话'); section.append(element('span', '', `已打开 ${sessions.size} 个`)); panel.append(section);
-        const list = element('div', 'tct-session-list'); panel.append(list);
+        content.append(row);
+        const list = element('div', 'tct-session-list'); content.append(list);
         for (const session of sessions.values()) {
             const card = element('div', `tct-card${activeId === session.id ? ' tct-active' : ''}`);
             card.dataset.session = session.id;
@@ -420,25 +427,26 @@ export function start(host) {
             if (controlsId === session.id) {
                 const controls = element('div', 'tct-actions');
                 if (isGenerating(session)) controls.append(button('停止生成', () => stopSession(session)));
-                if (saveProtection(session)?.writeFailed) {
+                if (saveFailed(session) || session.retryingSave) {
                     const retry = button('重试原生保存', () => void retrySessionSave(session));
                     retry.disabled = !!session.retryingSave; controls.append(retry);
                 }
-                if (session.id === 'main' && session.writeProtection?.writeFailed && !session.writeProtection.pendingWrites) {
+                if (session.id === 'main' && saveFailed(session)) {
                     controls.append(button('我已确认保存，解除保护', releaseMainProtection));
                 }
                 if (session.id !== 'main') {
                     const close = button('关闭窗口', () => closeSession(session));
                     close.disabled = isBusy(session); controls.append(close);
                 }
+                const parent = session.id === activeId && session.ready && ctx(session.win).chatMetadata?.main_chat;
+                library.addActions(controls, tabs.item(session.id), parent, openCharacter);
                 if (!controls.childElementCount) controls.append(element('span', 'tct-muted', '这是主页面，无需关闭'));
                 card.append(controls);
             }
             list.append(card);
         }
-        finishFilter(list);
         const footer = element('div', 'tct-footer');
-        footer.append(button('关闭并行', endParallel), element('span', '', '多页面'), button('更多', () => { menuOpen = !menuOpen; render(); })); panel.append(footer);
+        footer.append(button('关闭并行', endParallel), element('span', '', '多页面'), button('更多', () => { menuOpen = !menuOpen; render(); })); content.append(footer);
         if (menuOpen) {
             const menu = element('div', 'tct-menu');
             menu.append(button('复制诊断', exportDiagnostics));
@@ -452,14 +460,16 @@ export function start(host) {
                 render();
             }, '完成提示音');
             sound.setAttribute('role', 'switch'); sound.setAttribute('aria-checked', String(soundEnabled)); menu.append(sound);
-            panel.insertBefore(menu, footer);
+            content.insertBefore(menu, footer);
         }
+        filter.show(content, list);
     }
     function refreshLiveStatus() {
-        if (pointerActive) return;
+        if (pointerActive || !enabled || doc.hidden || disposed) return;
         updateTabs();
         if (!panelOpen || pickerOpen) return;
-        for (const card of panel.querySelectorAll('.tct-card[data-session]')) {
+        filter.refresh();
+        for (const card of panel.querySelectorAll('.tct-card[data-session]:not([hidden])')) {
             const session = sessions.get(card.dataset.session);
             if (!session) continue;
             const status = card.querySelector('.tct-status');
@@ -469,7 +479,6 @@ export function start(host) {
             const snippet = card.querySelector('.tct-preview'), text = preview(session).replace(/\s+/g, ' ') || '点击进入对话';
             if (snippet && snippet.textContent !== text) snippet.textContent = text;
         }
-        const live = panel.querySelector('.tct-live-count'); if (live) live.textContent = `${[...sessions.values()].filter(isGenerating).length} 正在回复`;
     }
     // 角色搜索的排序方式，和名称搜索叠加使用；选择记在本机。
     const SORT_KEY = 'tavern-optimizer.picker-sort';
@@ -587,13 +596,8 @@ export function start(host) {
             const times = new Map(chats.map(chat => [chat, historyTime(chat)]));
             chats.sort((a, b) => times.get(b) - times.get(a));
             list.replaceChildren();
-            for (const chat of chats) {
-                const name = chat.file_name.replace(/\.jsonl$/i, '');
-                const item = button('', () => void openCharacter(character.avatar, name), name);
-                item.append(element('span', 'tct-history-name', name), element('span', 'tct-muted', `${chat.last_mes || ''}${chat.mes ? ' · ' + String(chat.mes).replace(/\s+/g, ' ').slice(-90) : ''}`));
-                list.append(item);
-            }
-            if (!chats.length) list.append(element('p', 'tct-muted', '暂无其他聊天记录，可返回打开最近聊天。'));
+            if (chats.length) library.history(list, character, chats, name => void openCharacter(character.avatar, name));
+            else list.append(element('p', 'tct-muted', '暂无其他聊天记录，可返回打开最近聊天。'));
         } catch (error) {
             if (!list.isConnected || !pickerOpen) return;
             list.replaceChildren(element('p', 'tct-error', shortError(error)), button('重试', () => void showHistory(character)));
@@ -615,13 +619,16 @@ export function start(host) {
         }
         if (host.__TCT_INSTALL_SCROLL_QR_COMPAT__) session.cleanups.push(host.__TCT_INSTALL_SCROLL_QR_COMPAT__(session.win, () => sessions.get(activeId)?.win || host));
         const w = session.win, c = ctx(w), events = c.eventTypes || c.event_types;
+        const receipts = createReplyReceipts(w);
+        w.__TCT_OBSERVE_CHAT_WRITE__ = (path, body) => path.endsWith('/delete') ? library.trackDeletion(body) : receipts.observe(path, body);
+        session.cleanups.push(() => { receipts.end(); delete w.__TCT_OBSERVE_CHAT_WRITE__; });
         session.cleanups.push(() => tabs.release(w));
         if (w !== host) session.cleanups.push(ui.listen(w));
         const input = w.document.getElementById('send_textarea');
         let draft = !!input?.value;
         const onInput = event => {
             if (event.isTrusted && activeId === session.id) requestedId = null;
-            if (draft !== !!input.value) { draft = !!input.value; refreshTabs(); }
+            if (draft !== !!input.value) { draft = !!input.value; refreshTabs(); if (panelOpen && !pickerOpen) filter.refresh(); }
         };
         input?.addEventListener('input', onInput);
         session.cleanups.push(() => input?.removeEventListener('input', onInput));
@@ -631,11 +638,16 @@ export function start(host) {
             // 后台总结等 quiet 生成不算回复：不提示、不标记完成。
             // 不置 busy，于是其结束事件里 wasBusy 为假，不会响铃或标记完成。
             if (type === 'quiet') return;
+            receipts.begin();
             session.generationSeen = true;
+            session.startedAt = Date.now();
             session.unreadCompletion = false;
             session.busy = true; session.status = '生成中'; session.error = null; queueRender();
         }, session);
         on(c.eventSource, events.GENERATION_ENDED, () => {
+            // Luker can emit MESSAGE_RECEIVED after unlocking the UI.
+            // Keep its one-use receipt for that event, scoped to this round.
+            receipts.finish();
             const wasBusy = session.busy; session.busy = false; session.status = '生成已结束';
             if (wasBusy && enabled) completionSound();
             if (wasBusy && enabled && activeId !== session.id) session.unreadCompletion = true;
@@ -649,6 +661,7 @@ export function start(host) {
         on(c.eventSource, events.MESSAGE_SENT, touchRecent, session);
         on(c.eventSource, events.MESSAGE_RECEIVED, touchRecent, session);
         on(c.eventSource, events.GENERATION_STOPPED, () => {
+            receipts.end();
             // Native core can still be saving after STOPPED; isBusy also reads it.
             session.busy = false; session.status = '已停止'; queueRender();
         }, session);
@@ -656,10 +669,12 @@ export function start(host) {
             const message = ctx(w).chat?.[index];
             if (session.generationSeen && message && message.is_user === false && !message.is_system) {
                 session.generationSeen = false;
-                w.__TCT_MARK_CHAT_DIRTY__?.(); queueRender();
+                if (!receipts.consumed(index, message)) w.__TCT_MARK_CHAT_DIRTY__?.();
+                queueRender();
             }
         }, session);
-        on(c.eventSource, events.CHAT_CHANGED, () => { identity(session); queueRender(); }, session);
+        on(c.eventSource, events.CHAT_CHANGED, () => { receipts.end(); session.generationSeen = false; identity(session); queueRender(); }, session);
+        on(c.eventSource, events.CHAT_RENAMED, data => { library.rename(data); identity(session); queueRender(); }, session);
         const capture = e => {
             if (!enabled || !session.ready || !appReady) return;
             // Leave history management, pinning and batch selection to SillyTavern.
@@ -1027,11 +1042,12 @@ export function start(host) {
             if (chatWrite) guardChatWrite();
             if (chatWrite) init.__tctChildWrite = true;
             let writeKey = chatWrite ? currentChatKey() : null;
-            let branchSave = false;
+            let branchSave = false, verifyWrite = null;
             if (chatWrite && typeof init.body === 'string') {
                 let payload; try { payload = JSON.parse(init.body); } catch {}
                 const source = parentHost.__TCT_BRANCH__;
                 branchSave = source?.win === window && source.matches(payload);
+                if (!branchSave) verifyWrite = window.__TCT_OBSERVE_CHAT_WRITE__?.(url.pathname, payload);
                 // Native history actions may target a sibling's file instead
                 // of the chat currently displayed in this child document.
                 const edited = payload?.original_file || payload?.chatfile;
@@ -1070,7 +1086,7 @@ export function start(host) {
             try {
                 response = branchSave ? await parentHost.__TCT_BRANCH__.recordSave(init, options => next(input, options)) : await next(input, init);
                 if (chatWrite && !branchSave) {
-                    if (!response.ok) failedWrites.add(writeKey);
+                    if (!response.ok || (verifyWrite && !await verifyWrite(response))) failedWrites.add(writeKey);
                     else if (/\/api\/chats\/(save|append|patch)$/.test(url.pathname) && (writeVersions.get(writeKey) || 0) === writeVersion) failedWrites.delete(writeKey);
                     trace.chatProtection.writeFailed = failedWrites.size > 0;
                 }
@@ -1569,10 +1585,11 @@ export function start(host) {
         const method = String(init.method || input?.method || 'GET').toUpperCase();
         const chatWrite = !disposed && !init.__tctChildWrite && url.origin === host.location.origin && method !== 'GET' && /\/api\/chats\/(save|save-metadata|append|patch|meta(?:\/patch)?|rename|delete)$/.test(url.pathname);
         if (!chatWrite) return originalMainFetch.call(host, input, init);
-        let key = mainChatKey();
+        let key = mainChatKey(), verifyWrite = null;
         if (typeof init.body === 'string') {
             let payload; try { payload = JSON.parse(init.body); } catch {}
             if (host.__TCT_BRANCH__?.win === host && host.__TCT_BRANCH__.matches(payload)) return host.__TCT_BRANCH__.recordSave(init, options => originalMainFetch.call(host, input, options));
+            verifyWrite = host.__TCT_OBSERVE_CHAT_WRITE__?.(url.pathname, payload);
             if (payload?.file_name) key = JSON.stringify([payload.avatar_url || ctx(host).characters[ctx(host).characterId]?.avatar, String(payload.file_name).replace(/\.jsonl$/i, '')]);
             // 主页面重命名/删除的聊天正被某个副窗口使用时阻止；主页面自己的保存不受影响。
             if (/\/(rename|delete)$/.test(url.pathname) && payload && !payload.is_group) {
@@ -1595,7 +1612,7 @@ export function start(host) {
         mainWriteState.pendingWrites++;
         try {
             const response = await originalMainFetch.call(host, input, init);
-            if (!response.ok) mainFailedWrites.add(key);
+            if (!response.ok || (verifyWrite && !await verifyWrite(response))) mainFailedWrites.add(key);
             else if (/\/api\/chats\/(save|append|patch)$/.test(url.pathname) && (mainWriteVersions.get(key) || 0) === version) mainFailedWrites.delete(key);
             mainWriteState.writeFailed = mainFailedWrites.size > 0;
             return response;

@@ -9,7 +9,7 @@ const compactStatus = {
     loading: '加载', waiting: '排队', confirm: '确认',
 };
 
-function chatLabel(name, chat) {
+export function chatLabel(name, chat) {
     if (!chat) return '最近聊天';
     const prefix = name + ' - ';
     const title = chat.startsWith(prefix) ? chat.slice(prefix.length)
@@ -99,7 +99,16 @@ export function createSessionTabs(host, { select, close, add, menu, mode, choose
     bar.append(list, prev, track, hint, next, change, plus);
 
     const slots = new Map(), nodes = new Map();
-    let currentDoc = null, active = null, order = [], frame = 0, reveal = false;
+    let currentDoc = null, active = null, lastActive = null, order = [], frame = 0, reveal = false;
+    const itemsById = new Map();
+    function nextUnread() {
+        const start = order.indexOf(active);
+        for (let step = 1; step <= order.length; step++) {
+            const id = order[(start + step) % order.length];
+            if (id !== active && itemsById.get(id)?.unread) return id;
+        }
+        return null;
+    }
     function scroll(direction) {
         const step = (track.firstElementChild?.getBoundingClientRect().width || 0) + 4;
         const columns = Math.max(1, Math.round((track.clientWidth + 4) / step));
@@ -147,12 +156,14 @@ export function createSessionTabs(host, { select, close, add, menu, mode, choose
     }, { passive: false });
 
     function onKey(event) {
-        if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.shiftKey || !order.length) return;
+        if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.shiftKey || !order.length) return;
         const tab = event.target?.closest?.('.tct-tabs-select');
         let index = order.indexOf(active);
         if (event.altKey) {
-            if (currentDoc?.querySelector('dialog[open]')) return;
+            if (currentDoc?.querySelector('dialog[open]') || doc.querySelector('dialog[open], #tct-alias-editor')) return;
             if (/^Digit[1-9]$/.test(event.code)) index = Number(event.code.slice(-1)) - 1;
+            else if (event.code === 'Digit0') index = order.indexOf(lastActive);
+            else if (event.code === 'KeyU') index = order.indexOf(nextUnread());
             else if (event.code === 'BracketLeft') index = (index - 1 + order.length) % order.length;
             else if (event.code === 'BracketRight') index = (index + 1) % order.length;
             else return;
@@ -231,8 +242,8 @@ export function createSessionTabs(host, { select, close, add, menu, mode, choose
     function paint(node, item, index) {
         const selected = item.id === active;
         const state = item.state || (item.unread ? 'unread' : item.draft ? 'draft' : '');
-        const summary = statusText[state] || '';
-        const signature = JSON.stringify([selected, item.name, item.chat, item.avatar, state, item.draft, item.canClose, index]);
+        const summary = item.progress || statusText[state] || '';
+        const signature = JSON.stringify([selected, item.name, item.chat, item.alias, item.avatar, state, summary, item.draft, item.canClose, index]);
         if (node.signature === signature) return;
         node.signature = signature;
         node.root.dataset.active = String(selected);
@@ -242,17 +253,19 @@ export function createSessionTabs(host, { select, close, add, menu, mode, choose
         node.name.textContent = item.name;
         const title = chatLabel(item.name, item.chat);
         const branch = /^(.*) - Branch #(\d+)$/.exec(title);
-        if (branch) {
+        if (item.alias) {
+            node.chat.textContent = item.alias;
+        } else if (branch) {
             node.chat.textContent = '分支 ' + branch[2];
             node.chat.append(el('span', 'tct-tabs-parent', ' · ' + branch[1]));
         } else node.chat.textContent = title;
         node.status.textContent = summary;
-        node.status.dataset.compact = compactStatus[state] || summary;
+        node.status.dataset.compact = item.progress === '等首字' ? '等待' : item.progress?.slice(0, 2) || compactStatus[state] || summary;
         node.status.hidden = !summary;
-        const full = [item.name, item.chat, summary, item.draft && state !== 'draft' ? '有草稿' : ''].filter(Boolean).join(' · ');
+        const full = [item.name, item.alias, item.chat, summary, item.draft && state !== 'draft' ? '有草稿' : ''].filter(Boolean).join(' · ');
         label(node.open, full + (index < 9 ? '  (Alt+' + (index + 1) + ')' : ''));
         node.remove.hidden = !item.canClose;
-        label(node.remove, '关闭标签 · ' + item.name + ' · ' + (item.chat || '最近聊天'));
+        label(node.remove, '关闭标签 · ' + item.name + ' · ' + (item.alias || item.chat || '最近聊天'));
         if (node.avatar !== item.avatar || node.initial !== item.name) {
             node.avatar = item.avatar;
             node.initial = item.name;
@@ -267,20 +280,26 @@ export function createSessionTabs(host, { select, close, add, menu, mode, choose
             }
         }
     }
-    function update({ visible, win, selected, items }) {
+    function update({ visible, win, selected, items, transitioning = false }) {
         if (!visible) {
             if (currentDoc) unmount();
             for (const key of slots.keys()) release(key);
-            nodes.clear(); track.replaceChildren(); order = []; active = null;
+            nodes.clear(); itemsById.clear(); track.replaceChildren(); order = []; active = lastActive = null;
             return;
         }
         const moved = mount(win);
+        if (transitioning && active) selected = active;
         const changed = active !== selected;
+        // Only confirmed selections enter the history. A queued switch may
+        // be superseded or cancelled before the native chat actually opens.
+        if (changed && selected && active && itemsById.has(active)) lastActive = active;
         active = selected;
         const previous = order;
         order = items.map(item => item.id);
-        const keys = new Set(order);
-        for (const [id, node] of nodes) if (!keys.has(id)) { node.root.remove(); nodes.delete(id); }
+        itemsById.clear();
+        for (const item of items) itemsById.set(item.id, item);
+        if (!itemsById.has(lastActive) || lastActive === active) lastActive = null;
+        for (const [id, node] of nodes) if (!itemsById.has(id)) { node.root.remove(); nodes.delete(id); }
         let unread = 0, running = 0;
         for (const [index, item] of items.entries()) {
             let node = nodes.get(item.id);
@@ -289,13 +308,14 @@ export function createSessionTabs(host, { select, close, add, menu, mode, choose
             const position = track.children[index];
             if (position !== node.root) track.insertBefore(node.root, position || null);
             if (item.unread) unread++;
-            if (item.state === 'running') running++;
+            if (item.busy) running++;
         }
         const total = String(items.length);
         if (count.textContent !== total) count.textContent = total;
         const signal = unread ? 'unread' : running ? 'running' : '';
         if (list.dataset.signal !== signal) list.dataset.signal = signal;
-        const text = '全部对话 · ' + total + ' 个，' + running + ' 个回复中，' + unread + ' 个新回复';
+        const text = '全部对话 · ' + total + ' 个，' + running + ' 个回复中，' + unread + ' 个新回复' +
+            (unread ? '\nAlt+U 下一个未读' : '') + (lastActive ? '\nAlt+0 返回上个标签' : '');
         if (list.title !== text) label(list, text);
         if (hint.hidden !== !!items.length) {
             hint.hidden = !!items.length; track.hidden = !items.length;
@@ -307,9 +327,10 @@ export function createSessionTabs(host, { select, close, add, menu, mode, choose
         unmount();
         for (const win of slots.keys()) release(win);
         if (frame) host.cancelAnimationFrame(frame);
-        nodes.clear();
+        nodes.clear(); itemsById.clear();
     }
-    return { update, dispose, release };
+    return { update, dispose, release, item: id => itemsById.get(id), nextUnread,
+        jumpUnread() { const id = nextUnread(); if (id) return select(id); } };
 }
 
 // Build large character libraries in batches. All matches remain reachable
@@ -331,52 +352,4 @@ export function showCharacterRows(list, characters, build, initialCount = 0) {
     more.addEventListener('click', () => append(batch));
     list.replaceChildren(more);
     append(Math.max(initialCount, batch));
-}
-
-// Reuse the same search box across status updates. No prompt or message text
-// is indexed, and a new panel visit always starts with the complete list.
-export function createSessionFilter(panel) {
-    const doc = panel.ownerDocument;
-    const search = doc.createElement('input');
-    search.type = 'search';
-    search.id = 'tct-session-search';
-    search.placeholder = '搜索已打开的角色或聊天';
-    search.setAttribute('aria-label', search.placeholder);
-    search.autocomplete = 'off';
-    const empty = doc.createElement('p');
-    empty.className = 'tct-muted';
-    empty.textContent = '没有匹配的对话';
-    function filter() {
-        const query = search.value.toLocaleLowerCase().trim();
-        const cards = panel.querySelectorAll('.tct-card[data-session]');
-        let matches = 0;
-        for (const card of cards) {
-            const name = card.querySelector('.tct-name').textContent;
-            const chat = card.querySelector('.tct-chat-name').textContent;
-            card.hidden = !!query && !(name + ' ' + chat).toLocaleLowerCase().includes(query);
-            if (!card.hidden) matches++;
-        }
-        empty.hidden = !query || matches > 0;
-    }
-    search.addEventListener('input', filter);
-    search.addEventListener('keydown', event => {
-        if (event.isComposing || event.key !== 'Enter') return;
-        event.preventDefault(); event.stopPropagation();
-        panel.querySelector('.tct-card:not([hidden]) .tct-session-open')?.click();
-    });
-    return {
-        reset() { search.value = ''; },
-        prepare() {
-            const focused = doc.activeElement === search;
-            const scroll = panel.scrollTop;
-            return list => {
-                if (!list.querySelector('.tct-card')) return;
-                list.before(search);
-                list.append(empty);
-                filter();
-                if (focused) search.focus({ preventScroll: true });
-                panel.scrollTop = scroll;
-            };
-        },
-    };
 }
