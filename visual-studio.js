@@ -11,6 +11,7 @@ import {
     DEFAULT_TAG_RULE,
     PREFERRED_MODELS,
     QUALITY_TIERS,
+    STORYBOARD_MODES,
     STYLE_PRESETS,
     applyCharacterAvatar,
     applyDraftFormAvatar,
@@ -100,11 +101,32 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
     titleWrap.append(titleEl, statusPill);
 
     const topActions = el('div', 'tct-vs-top-actions');
+    const visualToggleBtn = el('button', 'tct-vs-btn tct-vs-toggle-btn');
+    visualToggleBtn.type = 'button';
+    const updateVisualToggleBtn = () => {
+        const on = Boolean(getVisual().enabled);
+        visualToggleBtn.dataset.enabled = String(on);
+        visualToggleBtn.setAttribute('aria-pressed', String(on));
+        visualToggleBtn.textContent = on ? '● 生图：开' : '○ 生图：关';
+        visualToggleBtn.title = on ? 'AI 生图功能已开启，点击一键关闭' : 'AI 生图功能已关闭，点击一键开启';
+    };
+    visualToggleBtn.addEventListener('click', () => {
+        if (typeof host.__TCT_TOGGLE_VISUAL_ENABLED__ === 'function') {
+            host.__TCT_TOGGLE_VISUAL_ENABLED__();
+        } else {
+            const v = getVisual();
+            v.enabled = !v.enabled;
+            saveAll();
+        }
+        updateVisualToggleBtn();
+        if (isOpenFlag && activeTab === 'immersion') renderImmersionTab();
+    });
+    updateVisualToggleBtn();
     const refreshConnBtn = el('button', 'tct-vs-btn', '🔄 检测引擎与拉取模型');
     refreshConnBtn.type = 'button';
     const closeBtn = el('button', 'tct-vs-btn', '✕ 关闭 (Esc)');
     closeBtn.type = 'button';
-    topActions.append(refreshConnBtn, closeBtn);
+    topActions.append(visualToggleBtn, refreshConnBtn, closeBtn);
     topbar.append(titleWrap, topActions);
 
     const tabBar = el('nav', 'tct-vs-tabs');
@@ -1073,7 +1095,62 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
             saveAll();
         });
         widthRow.append(range);
-        toggleBox.append(widthRow);
+
+        const sbGrid = el('div', 'tct-vs-param-grid');
+        const sbModeField = el('div', 'tct-vs-field');
+        sbModeField.append(el('label', 'tct-vs-label', '🎬 复杂剧情分镜导演模式'));
+        const sbModeSel = el('select', 'tct-vs-select');
+        for (const mode of Object.values(STORYBOARD_MODES)) {
+            const opt = el('option', '', mode.label);
+            opt.value = mode.id;
+            opt.selected = v.storyboardMode === mode.id;
+            sbModeSel.append(opt);
+        }
+        sbModeSel.addEventListener('change', () => {
+            v.storyboardMode = sbModeSel.value;
+            saveAll();
+        });
+        sbModeField.append(sbModeSel);
+
+        const sbMaxField = el('div', 'tct-vs-field');
+        sbMaxField.append(el('label', 'tct-vs-label', '单楼分镜最大镜头数'));
+        const sbMaxSel = el('select', 'tct-vs-select');
+        for (const [val, txt] of [
+            [2, '2 镜 (主镜 + 切镜 / 远近对比)'],
+            [3, '3 镜 (全景 + 神态 + 细节特写 · 推荐)'],
+            [4, '4 镜 (四格完整电影分镜板)'],
+        ]) {
+            const opt = el('option', '', txt);
+            opt.value = String(val);
+            opt.selected = Number(v.storyboardMaxShots) === val;
+            sbMaxSel.append(opt);
+        }
+        sbMaxSel.addEventListener('change', () => {
+            v.storyboardMaxShots = Number(sbMaxSel.value);
+            saveAll();
+        });
+        sbMaxField.append(sbMaxSel);
+
+        const sbLayoutField = el('div', 'tct-vs-field');
+        sbLayoutField.append(el('label', 'tct-vs-label', '多分镜默认展示方式'));
+        const sbLayoutSel = el('select', 'tct-vs-select');
+        for (const [val, txt] of [
+            ['grid', '⊞ 电影分镜画板 (并排/主副网格直铺)'],
+            ['single', '▢ 单张大图轮播 (◀ 1/3 ▶ 翻页)'],
+        ]) {
+            const opt = el('option', '', txt);
+            opt.value = val;
+            opt.selected = v.storyboardLayout === val;
+            sbLayoutSel.append(opt);
+        }
+        sbLayoutSel.addEventListener('change', () => {
+            v.storyboardLayout = sbLayoutSel.value;
+            saveAll();
+        });
+        sbLayoutField.append(sbLayoutSel);
+
+        sbGrid.append(sbModeField, sbMaxField, sbLayoutField);
+        toggleBox.append(widthRow, sbGrid);
 
         const ruleWrap = el('div', 'tct-vs-field');
         ruleWrap.append(el('label', 'tct-vs-label', '场景标签引导提示词（AI 会在关键剧情结尾自动输出隐藏标签）'));
@@ -1547,6 +1624,7 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
 
     function renderAll() {
         if (disposed) return;
+        updateVisualToggleBtn();
         renderPreviewActions();
         updateStatusPill();
         for (const [id, btn] of Object.entries(tabButtons)) {
@@ -1618,8 +1696,15 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
         }
     };
 
+    const onVisualSettingsSync = () => {
+        if (disposed) return;
+        updateVisualToggleBtn();
+        if (isOpenFlag && activeTab === 'immersion') renderImmersionTab();
+    };
     root.addEventListener('pointerdown', onBackdrop);
     host.addEventListener('keydown', onKeyDown, true);
+    host.addEventListener('tct-visual-settings', onVisualSettingsSync);
+    host.addEventListener('tct-extension-settings', onVisualSettingsSync);
 
     return {
         open,
@@ -1632,6 +1717,8 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
             generation?.controller.abort();
             root.removeEventListener('pointerdown', onBackdrop);
             host.removeEventListener('keydown', onKeyDown, true);
+            host.removeEventListener('tct-visual-settings', onVisualSettingsSync);
+            host.removeEventListener('tct-extension-settings', onVisualSettingsSync);
             root.remove();
         },
     };

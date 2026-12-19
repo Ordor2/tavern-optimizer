@@ -17,7 +17,7 @@ const KEY = 'tavern_optimizer';
 const CONTROLLER = '__TAVERN_OPTIMIZER__';
 const nativeProxyModules = new WeakMap();
 const profileInstances = new WeakMap();
-const VERSION = '1.4.0';
+const VERSION = '1.4.1';
 
 // One-time import. Do not share mutable objects or credentials with another extension.
 function initialSettings(previous) {
@@ -166,6 +166,7 @@ async function initialize() {
             </div>
             <div class="inline-drawer-content">
                 <label class="checkbox_label" for="tct-extension-enabled"><input id="tct-extension-enabled" type="checkbox"><span>启用并行标签栏</span></label>
+                <label class="checkbox_label" for="tct-extension-visual-enabled"><input id="tct-extension-visual-enabled" type="checkbox"><span>启用 AI 生图功能（自动配图与画框）</span></label>
                 <label class="checkbox_label" for="tct-extension-actions-below"><input id="tct-extension-actions-below" type="checkbox"><span>将消息操作移到正文下方</span></label>
                 <div class="tct-extension-actions">
                 <button type="button" class="menu_button" id="tct-extension-open-char-fs">📁 角色卡文件管理系统 (Alt+C)</button>
@@ -304,6 +305,35 @@ async function initialize() {
         enabledBox.addEventListener('change', () => {
             owner[CONTROLLER]?.setEnabled?.(enabledBox.checked);
             enabledBox.checked = settings.parallelEnabled === true;
+        });
+    }
+    const visualEnabledBox = root.querySelector('#tct-extension-visual-enabled');
+    const setVisualEnabled = (next, { silent = false } = {}) => {
+        settings.visual = ensureVisualSettings(settings.visual);
+        const val = Boolean(next);
+        if (settings.visual.enabled === val) return val;
+        settings.visual.enabled = val;
+        persist();
+        owner.dispatchEvent(new owner.Event('tct-visual-settings'));
+        if (!silent) {
+            const msg = val ? 'AI 生图功能已开启' : 'AI 生图功能已关闭';
+            owner[CONTROLLER]?.notify?.(msg) || owner.toastr?.info?.(msg);
+        }
+        return val;
+    };
+    const toggleVisualEnabled = opts => {
+        settings.visual = ensureVisualSettings(settings.visual);
+        return setVisualEnabled(!settings.visual.enabled, opts);
+    };
+    if (!child) {
+        window.__TCT_SET_VISUAL_ENABLED__ = setVisualEnabled;
+        window.__TCT_TOGGLE_VISUAL_ENABLED__ = toggleVisualEnabled;
+    }
+    if (visualEnabledBox) {
+        visualEnabledBox.checked = ensureVisualSettings(settings.visual).enabled !== false;
+        visualEnabledBox.addEventListener('change', () => {
+            (owner.__TCT_SET_VISUAL_ENABLED__ || setVisualEnabled)(visualEnabledBox.checked);
+            visualEnabledBox.checked = ensureVisualSettings(settings.visual).enabled !== false;
         });
     }
     for (const [id, key, fallback] of [['tct-extension-background-write', 'backgroundWrite', true], ['tct-extension-background-progress', 'backgroundProgress', false]]) {
@@ -473,6 +503,7 @@ async function initialize() {
         syncActions();
         remember.checked = settings.rememberCharacterSettings !== false;
         if (enabledBox) enabledBox.checked = settings.parallelEnabled === true;
+        if (visualEnabledBox) visualEnabledBox.checked = ensureVisualSettings(settings.visual).enabled !== false;
         if (isolateBox) isolateBox.checked = settings.isolateChildParent !== false;
         if (linkBox) linkBox.checked = settings.connectMatchingApi === true;
         try { night.checked = owner.localStorage.getItem('tavern-optimizer.night-mode') === 'on'; } catch {}
@@ -482,6 +513,7 @@ async function initialize() {
         syncAlert(); syncProfileButtons(); refreshProfile(); renderProfiles();
     };
     owner.addEventListener('tct-extension-settings', sync);
+    owner.addEventListener('tct-visual-settings', sync);
     owner.addEventListener('tct-night-mode', sync);
     owner.addEventListener('tct-parallel-enabled', sync);
     const worldBook = child ? null : createWorldBookStudio(window, {
@@ -547,7 +579,12 @@ async function initialize() {
             delete window.__TCT_OPEN_VISUAL__;
             delete window.__TCT_VISUAL_THEME__;
         }
+        if (!child) {
+            delete window.__TCT_SET_VISUAL_ENABLED__;
+            delete window.__TCT_TOGGLE_VISUAL_ENABLED__;
+        }
         owner.removeEventListener('tct-extension-settings', sync);
+        owner.removeEventListener('tct-visual-settings', sync);
         owner.removeEventListener('tct-night-mode', sync);
         owner.removeEventListener('tct-parallel-enabled', sync);
         window.removeEventListener('pagehide', onPageHide);

@@ -42,7 +42,7 @@ function label(button, text) {
     button.setAttribute('aria-label', text);
 }
 
-export function createSessionTabs(host, { select, close, add, menu, mode, chooseMode, openWorldBook, openVisualStudio }) {
+export function createSessionTabs(host, { select, close, add, addFresh, menu, mode, chooseMode, openWorldBook, openVisualStudio, getVisualEnabled, toggleVisualEnabled }) {
     const doc = host.document;
     const el = (tag, cls, text) => {
         const node = doc.createElement(tag);
@@ -84,7 +84,13 @@ export function createSessionTabs(host, { select, close, add, menu, mode, choose
     hint.hidden = true;
     const prev = button('tct-tabs-page', '向左滚动标签', 'M15 5l-7 7 7 7', () => scroll(-1));
     const next = button('tct-tabs-page', '向右滚动标签', 'M9 5l7 7-7 7', () => scroll(1));
-    const plus = button('tct-tabs-add', '打开对话或新建聊天', 'M5 12h14M12 5v14', add);
+    const freshBtn = typeof addFresh === 'function'
+        ? button('tct-tabs-new', '新建对话（为当前角色或从文件夹选择角色新建空白对话）', 'M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5zM12 8v7M8.5 11.5h7', addFresh)
+        : null;
+    if (freshBtn) {
+        freshBtn.append(el('span', 'tct-new-name', '新对话'));
+    }
+    const plus = button('tct-tabs-add', '打开对话（按文件夹浏览角色并打开最近聊天或历史）', 'M5 12h14M12 5v14', add);
     prev.hidden = next.hidden = true;
     const multi = mode === 'multi-window';
     const modeName = multi ? '多页面' : '单页面';
@@ -106,11 +112,42 @@ export function createSessionTabs(host, { select, close, add, menu, mode, choose
         visualBtn.append(el('span', 'tct-visual-name', '视觉工坊'));
         visualBtn.setAttribute('aria-haspopup', 'dialog');
     }
-    for (const control of [list, plus, change]) {
+    const readVisualEnabled = () => {
+        if (typeof getVisualEnabled === 'function') return Boolean(getVisualEnabled());
+        return host.__TCT_EXTENSION_CONFIG__?.visual?.enabled !== false;
+    };
+    const handleVisualToggle = () => {
+        if (typeof toggleVisualEnabled === 'function') toggleVisualEnabled();
+        else host.__TCT_TOGGLE_VISUAL_ENABLED__?.();
+        syncVisualToggle();
+    };
+    const visualToggleBtn = (typeof toggleVisualEnabled === 'function' || typeof openVisualStudio === 'function')
+        ? button('tct-tabs-vis-toggle', '点击一键开启或关闭 AI 生图功能', '', handleVisualToggle)
+        : null;
+    let visualToggleDot = null;
+    let visualToggleText = null;
+    function syncVisualToggle() {
+        if (!visualToggleBtn) return;
+        const on = readVisualEnabled();
+        visualToggleBtn.dataset.enabled = String(on);
+        visualToggleBtn.setAttribute('aria-pressed', String(on));
+        if (visualToggleText) visualToggleText.textContent = on ? '生图开' : '生图关';
+        label(visualToggleBtn, on ? 'AI 生图功能已开启，点击一键关闭' : 'AI 生图功能已关闭，点击一键开启');
+    }
+    if (visualToggleBtn) {
+        visualToggleDot = el('span', 'tct-vis-dot');
+        visualToggleDot.setAttribute('aria-hidden', 'true');
+        visualToggleText = el('span', 'tct-vis-toggle-name');
+        visualToggleBtn.append(visualToggleDot, visualToggleText);
+        syncVisualToggle();
+        host.addEventListener('tct-visual-settings', syncVisualToggle);
+        host.addEventListener('tct-extension-settings', syncVisualToggle);
+    }
+    for (const control of [list, plus, change, ...(freshBtn ? [freshBtn] : [])]) {
         control.setAttribute('aria-haspopup', 'dialog');
         control.setAttribute('aria-expanded', 'false');
     }
-    bar.append(list, prev, track, hint, next, ...(visualBtn ? [visualBtn] : []), ...(worldBtn ? [worldBtn] : []), change, plus);
+    bar.append(list, prev, track, hint, next, ...(visualToggleBtn ? [visualToggleBtn] : []), ...(visualBtn ? [visualBtn] : []), ...(worldBtn ? [worldBtn] : []), change, ...(freshBtn ? [freshBtn] : []), plus);
 
     const slots = new Map(), nodes = new Map();
     let currentDoc = null, active = null, lastActive = null, order = [], frame = 0, reveal = false;
@@ -352,6 +389,10 @@ export function createSessionTabs(host, { select, close, add, menu, mode, choose
         if (moved || changed || previous.length !== order.length || previous.some((id, i) => id !== order[i])) layout(true);
     }
     function dispose() {
+        if (visualToggleBtn) {
+            host.removeEventListener('tct-visual-settings', syncVisualToggle);
+            host.removeEventListener('tct-extension-settings', syncVisualToggle);
+        }
         unmount();
         for (const win of slots.keys()) release(win);
         if (frame) host.cancelAnimationFrame(frame);

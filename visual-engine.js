@@ -37,9 +37,7 @@ Rules:
 - For known anime/game IP characters, include their canonical Danbooru/Rule34 character and franchise tags in exact underscore format without backslash escaping (e.g. ahri_(league_of_legends), caitlyn_(league_of_legends), league_of_legends).
 - Describe only what is visible in that exact moment.
 - Output exactly ONE <scene_img>...</scene_img> block per reply (only skip for pure OOC/system replies with no scene).`,
-]);
-
-export const DEFAULT_TAG_RULE = `[Visual Scene Direction]
+    `[Visual Scene Direction]
 At the very end of EVERY reply depicting a character or scene (placed AFTER any </summary>, status bar, or meta block), append ONE concise hidden visual prompt tag:
 <scene_img>subject count (1girl, solo OR 1girl, 1boy, hetero, dark-haired_male, faceless_male), framing (cowboy_shot/upper_body/from_side/full_body), ONE physically coherent pose & expression, current outfit & footwear/barefoot state, environment & lighting</scene_img>
 Rules:
@@ -47,7 +45,34 @@ Rules:
 - For known anime/game IP characters, include canonical character and series tags in underscore format without backslash escaping (e.g. ashe_(league_of_legends), league_of_legends).
 - Pick ONE cohesive freeze-frame pose instead of stacking sequential hand actions; if sitting_on_lap while touching/warming feet, add knees_up, legs_folded, from_side so hands and feet stay within natural reach.
 - State ONLY the character's CURRENT clothing/undressed/barefoot state in this scene (never include default armor, boots, or weapons when wearing sleepwear, casual clothes, swimwear, or undressed).
-- Output exactly ONE <scene_img>...</scene_img> block per reply (only skip for pure OOC/system replies with no scene).`;
+- Output exactly ONE <scene_img>...</scene_img> block per reply (only skip for pure OOC/system replies with no scene).`,
+]);
+
+export const DEFAULT_TAG_RULE = `[Visual Scene Direction]
+At the very end of EVERY reply depicting a character or scene (placed AFTER any </summary>, status bar, or meta block), append ONE hidden visual storyboard block:
+- For a simple single-moment scene:
+<scene_img>subject count (1girl, solo OR 1girl, 1boy, hetero, black-haired_male, faceless_male), framing, coherent pose & expression, CURRENT outfit/barefoot state, environment & lighting</scene_img>
+- For a complex multi-action / intimate scene OR a cross-space POV cutaway (e.g. watching from a window + kids fighting downstairs; or intimate full-shot + blushing expression close-up + hand/foot touch detail), split into 2-3 complementary shots separated by " || " inside ONE <scene_img> tag:
+<scene_img>[镜头1标题 | landscape | anchor] main shot tags || [镜头2标题 | portrait | anchor] different angle / expression close-up tags || [镜头3标题 | landscape | focus 或 cutaway] body-part detail focus tags OR off-character cutaway tags</scene_img>
+Rules:
+- Use concise English Danbooru/Rule34 visual tags (keep shot titles in short Chinese, e.g. 窗边俯视 / 街巷混战 / 壁炉相拥 / 微醺仰视 / 掌心暖足).
+- Role flag per shot: use "anchor" when the main heroine is visible; use "focus" for extreme body-part/touch close-ups (e.g. close-up, foot_focus, holding_foot, no head in frame); use "cutaway" whenever the main heroine is NOT in that shot (e.g. kids fighting in the street below, distant scenery, male solo shot) and write complete standalone subject/scene tags for that cutaway.
+- State ONLY CURRENT clothing/undressed/barefoot state (never mix default battle armor, boots, or weapons into sleepwear/casual/bath scenes).`;
+
+export const STORYBOARD_MODES = Object.freeze({
+    auto: {
+        id: 'auto',
+        label: '智能导演分镜 (推荐 · 简单剧情单图 / 亲密多动作与切镜自动 2~3 镜)',
+    },
+    multi: {
+        id: 'multi',
+        label: '电影多分镜演出 (每次固定拆解多角度 / 动作 / 切镜组图)',
+    },
+    single: {
+        id: 'single',
+        label: '经典单张插画 (每楼仅生成 1 张主画面)',
+    },
+});
 
 export const PREFERRED_MODELS = [
     'prefectIllustriousXL_v8',
@@ -75,8 +100,8 @@ export const ASPECT_PRESETS = Object.freeze({
 
 export const ANIMA_ASPECT_PRESETS = Object.freeze({
     portrait: { id: 'portrait', label: '竖图立绘 (1024×1536 · 酒馆v1)', width: 1024, height: 1536 },
-    landscape: { id: 'landscape', label: '横图CG (1536×1024 · 酒馆v1)', width: 1536, height: 1024 },
-    cinema: { id: 'cinema', label: '电影宽屏 (1536×896 · 酒馆v1)', width: 1536, height: 896 },
+    landscape: { id: 'landscape', label: '横图CG (1344×960 · 酒馆v1)', width: 1344, height: 960 },
+    cinema: { id: 'cinema', label: '电影宽屏 (1408×832 · 酒馆v1)', width: 1408, height: 832 },
     square: { id: 'square', label: '方图头像 (1280×1280 · 酒馆v1)', width: 1280, height: 1280 },
 });
 
@@ -306,6 +331,9 @@ function defaultVisualSettings() {
         negativePrompt: DEFAULT_NEGATIVE_PROMPT,
         autoTagGenerate: true,
         autoFallbackExtract: true,
+        storyboardMode: 'auto',
+        storyboardMaxShots: 3,
+        storyboardLayout: 'grid',
         injectTagRule: true,
         tagRulePrompt: DEFAULT_TAG_RULE,
         stripTagDisplay: true,
@@ -416,6 +444,9 @@ export function ensureVisualSettings(raw) {
     out.negativePrompt = typeof raw.negativePrompt === 'string' ? raw.negativePrompt : base.negativePrompt;
     out.autoTagGenerate = raw.autoTagGenerate !== false;
     out.autoFallbackExtract = raw.autoFallbackExtract !== false;
+    out.storyboardMode = STORYBOARD_MODES[raw.storyboardMode] ? raw.storyboardMode : base.storyboardMode;
+    out.storyboardMaxShots = Math.round(clampNum(raw.storyboardMaxShots, 1, 4, base.storyboardMaxShots));
+    out.storyboardLayout = raw.storyboardLayout === 'single' ? 'single' : 'grid';
     out.injectTagRule = raw.injectTagRule !== false;
     const rawRule = typeof raw.tagRulePrompt === 'string' ? raw.tagRulePrompt.trim() : '';
     out.tagRulePrompt = rawRule && !LEGACY_TAG_RULES.has(rawRule) ? raw.tagRulePrompt : base.tagRulePrompt;
@@ -615,13 +646,397 @@ function normUnderscoreSpace(str) {
 }
 
 const MULTI_SUBJECT_SCENE_RE = /\b(?:1boy|2boys|multiple boys|2girls|3girls|multiple girls|1other|couple|hetero|heterosexual|yuri|yaoi|threesome|group sex|mmf|ffm)\b/i;
-const SCENE_FULL_OUTFIT_OVERRIDE_RE = /\b(?:nude|naked|completely nude|topless|bottomless|undressing|lingerie|underwear|bra|panties|bikini|swimsuit|nightgown|sleepwear|pajamas|negligee|slip dress|babydoll|chemise|bathrobe|towel|wedding dress|maid dress|maid apron|bunny suit|playboy bunny|cheerleader|nurse|yukata|kimono|cheongsam|china dress|school uniform|serafuku|gym uniform|buruma|tracksuit|virgin killer sweater|sweater dress|evening gown|office lady|business suit|casual clothes|hoodie|jeans)\b/i;
+const SCENE_FULL_OUTFIT_OVERRIDE_RE = /\b(?:nude|naked|completely nude|topless|bottomless|undressing|undressed|no bra|no panties|lingerie|underwear|bra|panties|bikini|swimsuit|nightgown|sleepwear|pajamas|negligee|slip dress|babydoll|chemise|bathrobe|towel|wedding dress|maid dress|maid apron|bunny suit|playboy bunny|cheerleader|nurse|yukata|kimono|cheongsam|china dress|school uniform|serafuku|gym uniform|buruma|tracksuit|virgin killer sweater|sweater dress|evening gown|office lady|business suit|casual clothes|hoodie|jeans)\b/i;
+const SCENE_BATH_NUDE_COMBO_RE = /\b(?:onsen|hot spring|bathtub|bath|shower)\b[\s\S]*\b(?:wet skin|bare shoulders|bare breasts|nipples|steam)\b|\b(?:wet skin|bare shoulders|bare breasts|nipples)\b[\s\S]*\b(?:onsen|hot spring|bathtub|bath|shower)\b/i;
 const SCENE_BAREFOOT_RE = /\b(?:barefoot|bare feet|no shoes|no socks|soles|toes|five toes|foot massage|holding foot|warming feet|footjob|foot worship)\b/i;
-const SCENE_INDOOR_INTIMATE_RE = /\b(?:bed|bedroom|on bed|sleeping|couch|sofa|fireplace|bath|bathtub|onsen|shower|cuddling|embracing|hug|sitting on lap|shared blanket|wrapped in blanket|plaid blanket|foot massage|holding foot|sex|vaginal|oral|fellatio|paizuri|handjob|cowgirl position|missionary)\b/i;
+const SCENE_INDOOR_INTIMATE_RE = /\b(?:bed|bedroom|on bed|sleeping|couch|sofa|fireplace|bath|bathtub|onsen|hot spring|shower|cuddling|embracing|hug|kiss|kissing|sitting on lap|straddling|shared blanket|wrapped in blanket|plaid blanket|foot massage|holding foot|sex|vaginal|oral|fellatio|paizuri|handjob|cowgirl position|missionary)\b/i;
 const OUTFIT_FOOTWEAR_ITEM_RE = /\b(?:boots?|shoes?|heels?|sandals?|slippers?|footwear|socks?|kneehighs?|thighhighs?|pantyhose|stockings?|legwear|greaves|shin guards?)\b/i;
-const OUTFIT_WEAPON_ARMOR_ITEM_RE = /\b(?:bow|arrows?|quiver|swords?|katana|blades?|daggers?|spears?|lances?|halberds?|axes?|scythes?|hammers?|maces?|staff|wand|guns?|rifles?|pistols?|weapons?|shields?|scabbards?|sheaths?|armor|breastplate|pauldrons?|gauntlets?|helmets?)\b/i;
-const NON_DARK_HAIR_RE = /\b(?:white|silver|grey|gray|blonde|golden|yellow|pink|red|blue|aqua|cyan|green|purple|lavender|orange|platinum) hair\b/i;
-const EXPLICIT_MALE_HAIR_RE = /\b(?:(?:dark|black|brown|blonde|white|silver|grey|red|blue|short)[ -]haired male|male with \w+ hair|dark short hair)\b/i;
+const OUTFIT_WEAPON_ARMOR_ITEM_RE = /\b(?:bow|arrows?|quiver|swords?|katana|rapier|blades?|daggers?|spears?|lances?|halberds?|axes?|scythes?|hammers?|maces?|staff|wand|guns?|rifles?|sniper rifle|pistols?|weapons?|floating weapon|silver blades|multiple blades|shields?|scabbards?|sheaths?|hilt|armor|breastplate|pauldrons?|vambraces?|gauntlets?|helmets?)\b/i;
+const OUTFIT_HELD_PROP_VFX_RE = /\b(?:orb|energy ball|magic circle|floating weapon|multiple blades|silver blades|basket|bread|pastry|spyglass|brass spyglass|sniper rifle|rifle|rapier|scabbard|hilt|bow|quiver|staff|wand|umbrella|parasol)\b/i;
+const OUTFIT_HEAVY_OUTER_HEADWEAR_RE = /\b(?:top hat|headwear|helmet|crown|tiara|cloak|hooded cloak|dark green cloak|open cloak|hood down|cape|capelet|fur-trimmed cape|fur collar)\b/i;
+const SCENE_COMBAT_OR_PROP_ACTIVE_RE = /\b(?:fighting|battle|combat|attacking|aiming|shooting|firing|casting|spell|magic|duel|fencing|hunting|archery|bakery|baking|selling|patrol|steampunk)\b/i;
+const NON_DARK_HAIR_RE = /\b(?:white|silver|grey|gray|blonde|golden|yellow|pink|red|blue|aqua|cyan|green|purple|lavender|orange|platinum|multicolored) hair\b/i;
+const EXPLICIT_MALE_HAIR_RE = /\b(?:(?:dark|black|brown|blonde|white|silver|grey|red|blue|short)[ -]haired male|male with \w+ hair|dark short hair|short black hair)\b/i;
+
+const BREAST_SIZE_TAG_RE = /^(?:flat chest|small breasts|medium breasts|large breasts|huge breasts|gigantic breasts)$/i;
+const STATIC_ANCHOR_EXPR_RE = /^(?:serious|smile|light smile|slight smile|grin|frown|angry|sad|expressionless|closed mouth|open mouth|parted lips)$/i;
+const DYNAMIC_SCENE_EXPR_RE = /\b(?:blush|embarrassed|flustered|smile|smiling|grin|smirk|laughing|crying|tears|watery eyes|half-closed eyes|closed eyes|sleeping|winking|angry|frown|sad|surprised|parted lips|open mouth|heavy breathing|panting|moaning|ahegao|tongue|kiss|kissing|relieved|anxious|scared|panicked)\b/i;
+const COVERING_UPPER_CLOTHES_RE = /\b(?:winter clothes|coat|jacket|turtleneck|sweater|hoodie|armor|breastplate|cloak|cape|collared shirt|long sleeves|kimono|robe|police uniform|military jacket|suit)\b/i;
+const NON_VISUAL_META_TAG_RE = /^(?:mvu|st|sillytavern|tavern|rpg|stat|status|hud|ooc)$/i;
+const COMIC_SYMBOL_TAG_MAP = new Map([
+    ['sigh', 'parted_lips'],
+    ['exhale', 'parted_lips'],
+    ['exhaling', 'parted_lips'],
+    ['sweatdrop', 'sweat'],
+    ['flying sweatdrops', 'sweat'],
+    ['anger vein', 'angry'],
+    ['spoken exclamation mark', 'surprised'],
+    ['spoken question mark', 'confused'],
+]);
+
+const SUBJECT_COUNT_TAG_RE = /^(?:1girl|1boy|2girls|2boys|3girls|multiple girls|multiple boys|1other|solo|couple|hetero|heterosexual|yuri|yaoi|male focus|female focus)$/i;
+const FRAMING_CAMERA_TAG_RE = /^(?:cowboy shot|upper body|full body|lower body|portrait|close-up|face focus|foot focus|feet focus|ass focus|breast focus|wide shot|establishing shot|from side|profile|from behind|from above|high angle|from below|low angle|pov|pov hands|dutch angle|straight-on)$/i;
+const PARTNER_MALE_TAG_RE = /\b(?:male|1boy|2boys|his |boyfriend|husband|open collar|pectorals|muscular chest)\b/i;
+const POSE_INTERACTION_TAG_RE = /\b(?:sitting|standing|lying|kneeling|squatting|leaning|crouching|walking|running|jumping|floating|sleeping|hugging|embracing|cuddling|kiss|kissing|straddling|passenger seat|knees up|legs folded|legs up|spread legs|crossed legs|sideways|on back|on stomach|on side|all fours|hand on|hands on|holding|grabbing|touching|massage|warming|rubbing|caressing|carrying|princess carry|arm around|head on|facing|turned|reaching|stretching|arch|bent over|sex|vaginal|oral|fellatio|paizuri|handjob|footjob|cowgirl|missionary|spooning|doggy)\b/i;
+const MINOR_BG_PROP_TAG_RE = /^(?:book|books|open book|bookshelf|papers|documents|cushion|pillow|teacup|cup|mug|glass|wine glass|bottle|plate|vase|flower|flowers|petals|candle|candlestick|clock|lamp|lantern|picture frame|painting|curtain|curtains|desk|table|chair|shelf|rug|carpet|rocks|bamboo|branches)$/i;
+const ENV_LIGHTING_TAG_RE = /\b(?:indoors|outdoors|inside|outside|night|day|morning|afternoon|evening|sunset|sunrise|twilight|dusk|dawn|dark|fireplace|fire|burning|flame|embers|bed|bedroom|couch|sofa|leather couch|room|living room|office|classroom|tavern|bar|castle|throne|kitchen|bathroom|bath|bathtub|onsen|hot spring|outdoor bath|water|water reflections|ripples|pool|shower|street|city|skyscraper|building|alley|forest|woods|garden|park|mountain|cliff|snow|snowing|winter|rain|raining|ocean|sea|beach|shore|sky|starry sky|clouds|stars|moon|moonlight|sunlight|sunbeams|dappled|lighting|light|backlight|rim light|glow|glowing|shadows|soft shadows|depth of field|bokeh|blurry background|atmosphere|cozy|romantic|steam|fog|mist|blanket|plaid|sheet|bedsheet|window)\b/i;
+const HAND_CONTACT_ACTION_RE = /^(?:embracing|hug|hugging|hand on another's chest|hand on chest|hand on another's back|hand on back|arm around waist|arm around shoulder|hand on thigh|grabbing thigh|thigh grab|hand on ass|ass grab|breast grab|grabbing breasts|holding hands|hand on face|hand on cheek|hair stroke|hand on head|hand on foot|holding foot|foot massage|warming feet|grabbing foot)$/i;
+
+function splitRawTagList(text) {
+    if (!text) return [];
+    return String(text).split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
+}
+
+const EYE_COLOR_TAG_RE = /^(?:blue|red|golden|yellow|green|emerald|amber|purple|violet|pink|brown|black|grey|gray|orange|aqua|cyan|crimson|hazel|silver|white) eyes$/i;
+const PLAIN_HAIR_COLOR_TAG_RE = /^(?:(?:dark |light |pale |platinum |strawberry )?(?:blonde|golden|yellow|silver|white|black|brown|red|pink|blue|purple|green|orange|grey|gray|ginger|auburn|lavender|aqua|cyan)) hair$/i;
+
+export function sanitizeSelfContradictoryTraits(tags, {
+    hasDynamicExpression = false,
+    hasCoveringClothes = false,
+    sceneAllowsExposure = false,
+} = {}) {
+    const list = Array.isArray(tags) ? tags : splitRawTagList(tags);
+    const norms = list.map(t => normUnderscoreSpace(t).toLowerCase());
+    const hasHeterochromia = norms.some(n => /\bheterochromia\b/.test(n));
+    const allowsMultiHair = norms.some(n => /\b(?:multicolored|two-tone|streaked|gradient|split-color) hair\b/.test(n));
+
+    let lastBreastIdx = -1;
+    let lastEyeColorIdx = -1;
+    let preferredHairIdx = -1;
+    let foundCompoundHair = false;
+    for (let i = 0; i < norms.length; i += 1) {
+        const norm = norms[i];
+        if (BREAST_SIZE_TAG_RE.test(norm)) lastBreastIdx = i;
+        if (EYE_COLOR_TAG_RE.test(norm)) lastEyeColorIdx = i;
+        if (PLAIN_HAIR_COLOR_TAG_RE.test(norm)) {
+            const isCompoundShade = /^(?:dark |light |pale |platinum |strawberry )/.test(norm);
+            if (isCompoundShade) {
+                preferredHairIdx = i;
+                foundCompoundHair = true;
+            } else if (!foundCompoundHair) {
+                preferredHairIdx = i;
+            }
+        }
+    }
+
+    const chosenHairNorm = preferredHairIdx >= 0 ? norms[preferredHairIdx] : '';
+    const isSilverWhitePair = (a, b) => /^(?:white|silver) hair$/.test(a) && /^(?:white|silver) hair$/.test(b);
+
+    const out = [];
+    for (let i = 0; i < list.length; i += 1) {
+        const raw = list[i];
+        const norm = norms[i];
+        if (BREAST_SIZE_TAG_RE.test(norm) && i !== lastBreastIdx) continue;
+        if (!hasHeterochromia && EYE_COLOR_TAG_RE.test(norm) && i !== lastEyeColorIdx) continue;
+        if (!allowsMultiHair && PLAIN_HAIR_COLOR_TAG_RE.test(norm) && i !== preferredHairIdx && !isSilverWhitePair(norm, chosenHairNorm)) {
+            continue;
+        }
+        if (hasDynamicExpression && STATIC_ANCHOR_EXPR_RE.test(norm)) continue;
+        if (hasCoveringClothes && !sceneAllowsExposure && /^(?:cleavage|bare shoulders|midriff|navel)$/i.test(norm)) continue;
+        out.push(raw);
+    }
+    return out;
+}
+
+function foldAndStabilizeSceneTags(rawSceneList, { proseHint = '' } = {}) {
+    const list = [...rawSceneList];
+    const normList = list.map(t => normUnderscoreSpace(t).toLowerCase());
+    const fullJoined = normList.join(', ');
+    const proseLower = String(proseHint || '').toLowerCase();
+
+    const isComicStyleRequested = /\b(?:comic|4koma|manga panel|speech bubble)\b/i.test(fullJoined);
+    const isColdOutdoor = /\b(?:snow|snowing|blizzard|winter outdoors|ice|freezing|breath)\b/i.test(fullJoined)
+        && !/\b(?:indoors|fireplace|room|bedroom|bath|onsen|car interior|inside car)\b/i.test(fullJoined);
+    const isFootCloseUp = /\b(?:foot focus|feet focus|sole focus|toes focus|close-up)\b/i.test(fullJoined)
+        && !/\b(?:sitting on lap|cowboy shot|upper body|embracing|cuddling)\b/i.test(fullJoined);
+    const hasRedBlanket = normList.includes('red blanket');
+    const hasPlaidBlanket = normList.includes('plaid blanket') || normList.includes('plaid');
+    const hasSpecificBlanket = normList.some(t => /\b\w+ blanket\b/.test(t)) || (hasRedBlanket && hasPlaidBlanket);
+    const hasBareThighs = normList.includes('bare thighs');
+    const hasBareLegs = normList.includes('bare legs');
+    const hasBareShoulders = normList.includes('bare shoulders');
+    const hasFootTouch = /\b(?:foot massage|holding foot|hand on foot|warming feet)\b/i.test(fullJoined);
+    const hasLapOrCuddle = /\b(?:sitting on lap|straddling|cuddling|embracing|hug|shared blanket)\b/i.test(fullJoined);
+    const hasFoldedKnees = /\b(?:knees up|legs folded|hugging knees|fetal position|curled up)\b/i.test(fullJoined);
+
+    const hasDualMaleFemale = /\b1girl\b/.test(fullJoined) && /\b(?:1boy|faceless male|black-haired male|dark-haired male|male driver)\b/.test(fullJoined);
+    const isCarCabin = /\b(?:car interior|inside car|passenger seat|driver's seat|driver seat|steering wheel|windshield|seatbelt)\b/.test(fullJoined);
+    const proseSaysMaleDrives = /\b(?:male driver|man drives|man grips the steering wheel|man holds the steering wheel|boy drives|he drives|his hands? on (?:the )?steering wheel)\b/.test(proseLower)
+        || (/\bpassenger seat\b/.test(proseLower) && !/\b(?:man|male|boy|he)\s+(?:sits|is)\s+(?:buckled\s+)?in\s+(?:the\s+)?passenger seat\b/.test(proseLower));
+    const girlHandsOccupiedInCar = /\b(?:passenger seat|hugging backpack|holding backpack|hugging bag|holding bag|sleeping)\b/.test(fullJoined);
+    const isMaleDrivingFemalePassenger = hasDualMaleFemale && isCarCabin && (proseSaysMaleDrives || girlHandsOccupiedInCar)
+        && !/\b(?:girl driving|female driver|she drives|woman drives)\b/.test(`${fullJoined} ${proseLower}`);
+
+    const folded = [];
+    let mergedRedPlaid = false;
+    for (let i = 0; i < list.length; i += 1) {
+        const raw = list[i];
+        const norm = normList[i];
+
+        if (NON_VISUAL_META_TAG_RE.test(norm)) continue;
+
+        if (!isComicStyleRequested && COMIC_SYMBOL_TAG_MAP.has(norm)) {
+            const replacement = COMIC_SYMBOL_TAG_MAP.get(norm);
+            const repNorm = normUnderscoreSpace(replacement).toLowerCase();
+            if (replacement && !normList.includes(repNorm) && !folded.some(x => normUnderscoreSpace(x).toLowerCase() === repNorm)) {
+                folded.push(replacement);
+            }
+            continue;
+        }
+
+        if (isMaleDrivingFemalePassenger) {
+            // Strip ambiguous vehicle-control tags that otherwise bind to primary 1girl subject and put her behind the wheel
+            if (/^(?:driving|steering wheel|hands? on steering wheel|holding steering wheel|driver's seat|driver seat)$/i.test(norm)) {
+                continue;
+            }
+        }
+
+        if (!isColdOutdoor && norm === 'heavy breathing') {
+            if (!normList.includes('parted lips') && !normList.includes('open mouth')) {
+                folded.push('parted_lips');
+            }
+            continue;
+        }
+        if (hasRedBlanket && hasPlaidBlanket && (norm === 'red blanket' || norm === 'plaid blanket' || norm === 'plaid')) {
+            if (!mergedRedPlaid) {
+                folded.push('red_plaid_blanket');
+                mergedRedPlaid = true;
+            }
+            continue;
+        }
+        if (hasSpecificBlanket && norm === 'blanket') continue;
+        if (hasBareThighs && norm === 'thighs') continue;
+        if (hasBareLegs && norm === 'legs') continue;
+        if (hasBareShoulders && norm === 'shoulders') continue;
+
+        if (!isFootCloseUp && (norm === 'soles' || norm === 'toes' || norm === 'five toes')) {
+            if (!normList.includes('barefoot') && !folded.some(x => normUnderscoreSpace(x).toLowerCase() === 'barefoot')) {
+                folded.push('barefoot');
+            }
+            continue;
+        }
+        if (hasFootTouch && hasLapOrCuddle && norm === 'full body') {
+            if (!normList.includes('from side')) folded.push('from_side');
+            continue;
+        }
+        // When sitting_on_lap already pairs with upper-body contact, distant bottom-edge foot-grab tags spawn disembodied 3rd hands in portrait aspect; fold into tucked-up barefoot on lap
+        if (hasLapOrCuddle && !isFootCloseUp && /^(?:foot massage|hand on foot|holding foot|warming feet|grabbing foot)$/i.test(norm)) {
+            if (!normList.includes('barefoot') && !folded.some(x => normUnderscoreSpace(x).toLowerCase() === 'barefoot')) {
+                folded.push('barefoot');
+            }
+            continue;
+        }
+        folded.push(raw);
+    }
+
+    if (hasFootTouch && hasLapOrCuddle && !hasFoldedKnees) {
+        folded.push('knees_up', 'legs_folded');
+    }
+    if (isMaleDrivingFemalePassenger) {
+        const hasNorm = target => folded.some(x => normUnderscoreSpace(x).toLowerCase() === target);
+        if (!hasNorm('passenger seat')) folded.push('passenger_seat');
+        if (!hasNorm('male driver')) folded.push('male_driver');
+    }
+
+    const contactIndices = [];
+    for (let i = 0; i < folded.length; i += 1) {
+        const norm = normUnderscoreSpace(folded[i]).toLowerCase();
+        if (HAND_CONTACT_ACTION_RE.test(norm)) {
+            let priority = 2;
+            if (/^(?:embracing|hug|hugging)$/i.test(norm)) priority = 0;
+            else if (/^(?:hand on thigh|arm around waist|arm around shoulder|hand on back|hand on another's back)$/i.test(norm)) priority = 1;
+            else priority = 3;
+            contactIndices.push({ idx: i, norm, priority });
+        }
+    }
+    if (contactIndices.length > 2) {
+        const keep = new Set(
+            [...contactIndices]
+                .sort((a, b) => b.priority - a.priority || a.idx - b.idx)
+                .slice(0, 2)
+                .map(x => x.idx),
+        );
+        return folded.filter((_item, idx) => !contactIndices.some(c => c.idx === idx) || keep.has(idx));
+    }
+
+    return folded;
+}
+
+function orderAndBudgetCoreTags(coreTags, { softBudget = 48, isMultiSubject = false } = {}) {
+    if (coreTags.length < 14) return coreTags;
+
+    const b1SubjectsFraming = [];
+    const b2IdentityFace = [];
+    const b3OutfitBody = [];
+    const b4PartnerPose = [];
+    const b5EnvLighting = [];
+    const b6MinorProps = [];
+
+    for (const tag of coreTags) {
+        const norm = normUnderscoreSpace(tag).toLowerCase().replace(/\\+([()])/g, '$1');
+        if (SUBJECT_COUNT_TAG_RE.test(norm) || FRAMING_CAMERA_TAG_RE.test(norm)) {
+            b1SubjectsFraming.push(tag);
+        } else if (MINOR_BG_PROP_TAG_RE.test(norm)) {
+            b6MinorProps.push(tag);
+        } else if (isMultiSubject && PARTNER_MALE_TAG_RE.test(norm) && !/\bgirl|female\b/i.test(norm)) {
+            b4PartnerPose.push(tag);
+        } else if (POSE_INTERACTION_TAG_RE.test(norm) && !/\bhair\b|\beyes\b/i.test(norm)) {
+            b4PartnerPose.push(tag);
+        } else if (ENV_LIGHTING_TAG_RE.test(norm) && !/\bhair\b|\beyes\b|\bdress\b|\bshirt\b|\bskirt\b|\barmor\b/i.test(norm)) {
+            b5EnvLighting.push(tag);
+        } else if (
+            /\b(?:dress|nightgown|sleepwear|pajamas|lingerie|bikini|swimsuit|bra|panties|shirt|blouse|skirt|pants|shorts|jeans|jacket|coat|sweater|hoodie|uniform|suit|apron|tunic|bodysuit|corset|armor|cape|cloak|gloves|boots|shoes|heels|socks|thighhighs|pantyhose|stockings|barefoot|strap|straps|strap slip|dress lift|shirt lift|cleavage|bare shoulders|bare legs|bare thighs|bare back|collarbone|gold trim|white trim|lace|silk|satin|ribbon|belt|sash|tiara|crown|hat|headwear|bow|sword|rifle|weapon)\b/i.test(norm)
+        ) {
+            b3OutfitBody.push(tag);
+        } else {
+            b2IdentityFace.push(tag);
+        }
+    }
+
+    const total = b1SubjectsFraming.length + b2IdentityFace.length + b3OutfitBody.length
+        + b4PartnerPose.length + b5EnvLighting.length + b6MinorProps.length;
+
+    if (total > softBudget) {
+        let excess = total - softBudget;
+        const trimTail = (arr, minKeep) => {
+            if (excess <= 0 || arr.length <= minKeep) return;
+            const cut = Math.min(excess, arr.length - minKeep);
+            arr.splice(arr.length - cut, cut);
+            excess -= cut;
+        };
+        trimTail(b6MinorProps, 1);
+        trimTail(b5EnvLighting, 6);
+        trimTail(b3OutfitBody, 9);
+        trimTail(b2IdentityFace, 13);
+        trimTail(b4PartnerPose, 6);
+    }
+
+    return [
+        ...b1SubjectsFraming,
+        ...b2IdentityFace,
+        ...b3OutfitBody,
+        ...b4PartnerPose,
+        ...b5EnvLighting,
+        ...b6MinorProps,
+    ];
+}
+
+function synthesizeAnimaSpatialClause(coreTags, { isMultiSubject = false } = {}) {
+    const norms = coreTags.map(t => normUnderscoreSpace(t).replace(/\\+([()])/g, '$1').trim());
+    const lowerSet = norms.map(t => t.toLowerCase());
+    const hasTag = re => lowerSet.some(t => re.test(t));
+    const findTag = re => lowerSet.find(t => re.test(t)) || '';
+
+    const hasGirl = hasTag(/\b(?:1girl|2girls|multiple girls|fox girl|tall female|mature female)\b/);
+    const hasBoy = hasTag(/\b(?:1boy|2boys|3boys|multiple boys|faceless male|black-haired male|dark-haired male|muscular male)\b/);
+    if (hasTag(/\b(?:foot focus|feet focus|sole focus|hand focus|hands focus|breast focus|ass focus|pussy focus|mouth focus|lips focus|object focus)\b/) && !hasTag(/\b(?:face focus|upper body|cowboy shot|full body)\b/)) {
+        return '';
+    }
+    if (!hasGirl && !hasBoy) return '';
+    if (!isMultiSubject && coreTags.length < 28) return '';
+
+    let charName = '';
+    for (const t of norms) {
+        const m = /^([a-z][a-z0-9'-]{2,20})\s*\([a-z0-9\s:'-]+\)$/i.exec(t);
+        if (m && !/^(?:bow|weapon|clothes|costume)$/i.test(m[1])) {
+            charName = m[1].charAt(0).toUpperCase() + m[1].slice(1).toLowerCase();
+            break;
+        }
+    }
+
+    const girlHairCompound = lowerSet
+        .filter(t => !/\bmale\b/.test(t))
+        .map(t => /^((?:dark |light |platinum )(?:silver|white|black|blonde|golden|blue|pink|red|brown|purple|green|grey|gray)) hair$/.exec(t))
+        .find(Boolean);
+    const girlHairSimple = lowerSet
+        .filter(t => !/\bmale\b/.test(t))
+        .map(t => /^((?:silver|white|black|blonde|golden|blue|pink|red|brown|purple|green|grey|gray)) hair$/.exec(t))
+        .find(Boolean);
+    const girlHairMatch = girlHairCompound || girlHairSimple;
+    const girlHairAdj = girlHairMatch ? `${girlHairMatch[1]}-haired` : '';
+    const isFoxGirl = hasTag(/\bfox (?:girl|ears)\b/);
+    const girlNoun = charName
+        ? `${girlHairAdj ? `${girlHairAdj} ` : ''}${isFoxGirl ? 'fox-eared ' : ''}${charName}`
+        : `a ${girlHairAdj ? `${girlHairAdj} ` : ''}${isFoxGirl ? 'fox-eared girl' : 'young woman'}`;
+
+    let outfitPhrase = '';
+    const mainGarment = lowerSet.find(t => (
+        !/\btowel on head\b/.test(t)
+        && /\b(?:[a-z]+ )?(?:nightgown|slip dress|pajamas|lingerie|bikini|swimsuit|bathrobe|naked towel|towel|wedding dress|maid dress|police uniform|duelist outfit|dress|shirt|sweater|hoodie|armor|kimono|yukata)\b/.test(t)
+    )) || '';
+    if (hasTag(/\b(?:completely nude|nude|naked)\b/) && !mainGarment) {
+        outfitPhrase = 'completely nude';
+    } else if (mainGarment) {
+        const strapSlip = hasTag(/\bstrap slip\b/) ? ' with a slipped shoulder strap' : '';
+        outfitPhrase = `in a ${mainGarment}${strapSlip}`;
+    } else if (hasTag(/\btowel on head\b/) && hasTag(/\b(?:onsen|hot spring|bath)\b/)) {
+        outfitPhrase = 'with bare shoulders and a small towel on her head';
+    }
+
+    let maleHairDesc = 'short black-haired';
+    const explicitMaleHair = findTag(/\b(?:blonde|white|silver|brown|red|blue)-haired male\b/);
+    if (explicitMaleHair) {
+        maleHairDesc = explicitMaleHair.replace(/\s+male$/, '');
+    }
+    const isBareMaleScene = hasTag(/\b(?:nude|naked|onsen|hot spring|bath|bathtub|shower|pool|beach|sex|vaginal|cowgirl position|missionary)\b/);
+    const maleShirtHint = !isBareMaleScene && hasTag(/\bopen collar\b/)
+        ? ' in an open-collared dark shirt'
+        : (!isBareMaleScene && hasTag(/\b(?:uniform|military jacket|maid|dress|nightgown|slip dress)\b/) ? ' in casual dark clothes' : '');
+    const maleBase = hasTag(/\bfaceless male\b/)
+        ? `${maleHairDesc} faceless man${maleShirtHint}`
+        : `${maleHairDesc} man${maleShirtHint}`;
+    const malePhrase = `a ${maleBase}`;
+
+    let actionPhrase = 'is posed naturally';
+    if (hasGirl && hasBoy) {
+        const foldedLegs = hasTag(/\b(?:knees up|legs folded)\b/);
+        const onLap = hasTag(/\bsitting on lap\b/);
+        const kissing = hasTag(/\b(?:kiss|kissing)\b/);
+        const footHold = hasTag(/\b(?:foot massage|holding foot|warming feet)\b/);
+        const handChest = hasTag(/\bhand on another's chest\b/);
+        const inPassengerSeat = hasTag(/\bpassenger seat\b/) && hasTag(/\b(?:car interior|male driver|seatbelt|windshield)\b/);
+
+        if (inPassengerSeat) {
+            const huggingBag = hasTag(/\b(?:hugging backpack|gray backpack|grey backpack|backpack)\b/);
+            actionPhrase = `sits buckled on the right front passenger seat${huggingBag ? ' hugging her backpack against her chest' : ''} with no steering wheel in front of her, while ${malePhrase} sits separately on the left driver's seat driving the car`;
+        } else if (onLap) {
+            const seatedMale = `a seated ${maleBase}`;
+            actionPhrase = foldedLegs
+                ? `sits sideways with her bare legs and feet curled up warmly across the lap of ${seatedMale} sitting upright`
+                : `${kissing ? 'kisses and ' : ''}sits on the lap of ${seatedMale} sitting upright`;
+        } else if (hasTag(/\b(?:cuddling|embracing|hug)\b/)) {
+            actionPhrase = `leans closely against ${malePhrase}`;
+        } else {
+            actionPhrase = `is together with ${malePhrase}`;
+        }
+
+        const subActions = [];
+        if (handChest) subActions.push('her hand resting on his chest');
+        if (footHold) subActions.push('his hand gently holding her bare foot');
+        if (subActions.length > 0) {
+            actionPhrase += ` with ${subActions.join(' and ')}`;
+        }
+    } else if (hasGirl) {
+        if (hasTag(/\bsitting\b/)) actionPhrase = 'sits gracefully';
+        else if (hasTag(/\blying\b/)) actionPhrase = 'lies comfortably';
+        else if (hasTag(/\bstanding\b/)) actionPhrase = 'stands poised';
+    } else if (hasBoy) {
+        return '';
+    }
+
+    const envParts = [];
+    const blanket = findTag(/\b(?:red plaid|plaid|shared) blanket\b/);
+    if (blanket) envParts.push(`under a ${blanket}`);
+    if (hasTag(/\bfireplace\b/)) envParts.push('beside a warm glowing fireplace');
+    else if (hasTag(/\b(?:onsen|hot spring)\b/)) envParts.push('in a steaming hot spring');
+    else if (hasTag(/\b(?:bed|bedroom)\b/)) envParts.push('on a soft bed');
+    else if (hasTag(/\b(?:couch|sofa)\b/)) envParts.push('on a couch');
+    else if (hasTag(/\b(?:street|city)\b/)) envParts.push('on a city street');
+    else if (hasTag(/\bindoors\b/)) envParts.push('indoors');
+
+    const sentence = `${girlNoun.charAt(0).toUpperCase() + girlNoun.slice(1)}${outfitPhrase ? ` ${outfitPhrase}` : ''} ${actionPhrase}${envParts.length ? ` ${envParts.join(' ')}` : ''}.`;
+    return sentence.replace(/\s+/g, ' ').trim();
+}
 
 export function isLoraCompatibleWithPipeline(loraName, pipeline = 'illustrious_ckpt') {
     const raw = String(loraName || '').replace(/\//g, '\\').trim();
@@ -651,6 +1066,7 @@ export function mergeVisualPrompt({
     sceneTags = '',
     loras = [],
     backend = 'webui',
+    pipeline = '',
     baseNegative = DEFAULT_NEGATIVE_PROMPT,
     extraNegative = '',
 } = {}) {
@@ -674,20 +1090,50 @@ export function mergeVisualPrompt({
     }
 
     const combinedLoras = [...loraMap.values()];
-    const { tagPart: rawSceneTagsPart, prosePart: sceneProsePart } = splitSceneTagsAndProse(parsedScene.cleanText);
+    const { tagPart: rawSceneTagsPart, prosePart: explicitProsePart } = splitSceneTagsAndProse(parsedScene.cleanText);
     let anchorText = parsedAnchor.cleanText;
     let outfitText = parsedOutfit.cleanText;
     let sceneText = rawSceneTagsPart;
     let promotedSubjects = '';
     const autoConflictNegatives = [];
 
-    const hasMultiSubjectScene = Boolean(sceneText) && MULTI_SUBJECT_SCENE_RE.test(normUnderscoreSpace(sceneText));
+    const sceneNormEarly = normUnderscoreSpace(`${sceneText} ${explicitProsePart}`);
+    const hasMultiSubjectScene = Boolean(sceneText) && MULTI_SUBJECT_SCENE_RE.test(sceneNormEarly);
+    const hadComicBreathOrSymbolTag = /\b(?:sigh|exhaling|sweatdrop|anger vein|heavy breathing|panting)\b/i.test(sceneNormEarly)
+        && !/\b(?:comic|4koma|manga panel|speech bubble)\b/i.test(sceneNormEarly);
+    if (hadComicBreathOrSymbolTag) {
+        autoConflictNegatives.push('speech bubble, sigh, comic symbol, manga symbol, sweatdrop');
+    }
+
+    if (anchorText) {
+        anchorText = splitRawTagList(anchorText)
+            .filter(t => !NON_VISUAL_META_TAG_RE.test(normUnderscoreSpace(t).trim()))
+            .join(', ');
+    }
+
+    if (anchorText) {
+        const hasDynamicExpression = Boolean(sceneText) && DYNAMIC_SCENE_EXPR_RE.test(sceneNormEarly);
+        const hasCoveringClothes = Boolean(sceneText) && COVERING_UPPER_CLOTHES_RE.test(sceneNormEarly);
+        const sceneAllowsExposure = /\b(?:cleavage|bare shoulders|strap slip|off shoulder|sleeveless|bikini|swimsuit|nightgown|slip dress|lingerie|nude|naked|topless)\b/i.test(sceneNormEarly);
+        anchorText = sanitizeSelfContradictoryTraits(anchorText, {
+            hasDynamicExpression,
+            hasCoveringClothes,
+            sceneAllowsExposure,
+        }).join(', ');
+    }
+
+    if (sceneText) {
+        sceneText = foldAndStabilizeSceneTags(splitRawTagList(sceneText), { proseHint: explicitProsePart }).join(', ');
+        if (/\bmale[_ ]driver\b/i.test(sceneText) && /\bpassenger[_ ]seat\b/i.test(sceneText)) {
+            autoConflictNegatives.push('girl driving, female driver');
+        }
+    }
 
     if (anchorText && sceneText) {
         if (hasMultiSubjectScene) {
             const anchorSubjects = [];
             const anchorRest = [];
-            for (const p of anchorText.split(/[\n,]+/).map(s => s.trim()).filter(Boolean)) {
+            for (const p of splitRawTagList(anchorText)) {
                 const pNorm = normUnderscoreSpace(p);
                 if (/^solo$/i.test(pNorm)) continue;
                 if (/^(?:1girl|1boy|2girls|2boys|multiple girls|multiple boys)$/i.test(pNorm)) {
@@ -700,7 +1146,7 @@ export function mergeVisualPrompt({
 
             const sceneSubjects = [];
             const sceneRest = [];
-            for (const p of sceneText.split(/[\n,]+/).map(s => s.trim()).filter(Boolean)) {
+            for (const p of splitRawTagList(sceneText)) {
                 const pNorm = normUnderscoreSpace(p);
                 if (/^solo$/i.test(pNorm)) continue;
                 if (/^(?:1girl|1boy|2girls|2boys|multiple girls|multiple boys|couple|hetero|heterosexual|yuri|yaoi)$/i.test(pNorm)) {
@@ -720,16 +1166,22 @@ export function mergeVisualPrompt({
             promotedSubjects = splitAndDedupeTags([anchorSubjects.join(', '), sceneSubjects.join(', ')]);
             sceneText = sceneRest.join(', ');
 
-            if (hasBoyInScene && NON_DARK_HAIR_RE.test(normUnderscoreSpace(anchorText)) && !EXPLICIT_MALE_HAIR_RE.test(normUnderscoreSpace(parsedScene.cleanText))) {
-                if (/\bfaceless[_ ]male\b/i.test(sceneText)) {
-                    sceneText = sceneText.replace(/\bfaceless[_ ]male\b/i, 'dark-haired_male, faceless_male');
-                } else {
-                    sceneText = `dark-haired_male, ${sceneText}`;
+            const anchorNormCheck = normUnderscoreSpace(anchorText);
+            if (hasBoyInScene && !EXPLICIT_MALE_HAIR_RE.test(normUnderscoreSpace(parsedScene.cleanText))) {
+                if (NON_DARK_HAIR_RE.test(anchorNormCheck)) {
+                    if (/\bfaceless[_ ]male\b/i.test(sceneText)) {
+                        sceneText = sceneText.replace(/\bfaceless[_ ]male\b/i, 'black-haired_male, short-haired_male, faceless_male');
+                    } else {
+                        sceneText = `black-haired_male, short-haired_male, ${sceneText}`;
+                    }
+                    autoConflictNegatives.push('white-haired male, silver-haired male');
                 }
-                autoConflictNegatives.push('white-haired male');
+            }
+            if (hasBoyInScene && /\b(?:fox|cat|wolf|bunny|animal) ears\b/i.test(anchorNormCheck)) {
+                autoConflictNegatives.push('animal ears on male');
             }
         } else if (!/\b(?:1girl|1boy|2girls|2boys|multiple girls|multiple boys|solo)\b/i.test(normUnderscoreSpace(anchorText))) {
-            const sceneParts = sceneText.split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
+            const sceneParts = splitRawTagList(sceneText);
             const leading = [];
             const rest = [];
             let collecting = true;
@@ -749,29 +1201,42 @@ export function mergeVisualPrompt({
     }
 
     if (outfitText && sceneText) {
-        const sceneFullCheck = normUnderscoreSpace(`${sceneText} ${sceneProsePart}`);
+        const sceneFullCheck = normUnderscoreSpace(`${sceneText} ${explicitProsePart}`);
         const outfitNormCheck = normUnderscoreSpace(outfitText);
-        const hasFullOutfitOverride = SCENE_FULL_OUTFIT_OVERRIDE_RE.test(sceneFullCheck);
+        const hasFullOutfitOverride = SCENE_FULL_OUTFIT_OVERRIDE_RE.test(sceneFullCheck)
+            || SCENE_BATH_NUDE_COMBO_RE.test(sceneFullCheck);
         const hasBarefootScene = SCENE_BAREFOOT_RE.test(sceneFullCheck);
+        const hasBareLegsScene = /\b(?:bare legs|bare thighs|bottomless)\b/i.test(sceneFullCheck);
         const hasIndoorIntimate = SCENE_INDOOR_INTIMATE_RE.test(sceneFullCheck);
         const sceneMentionsArmorOrWeapon = OUTFIT_WEAPON_ARMOR_ITEM_RE.test(sceneFullCheck);
-        const sceneMentionsCape = /\b(?:cape|cloak|fur collar|fur-trimmed cape)\b/i.test(sceneFullCheck);
+        const sceneMentionsCapeOrHat = OUTFIT_HEAVY_OUTER_HEADWEAR_RE.test(sceneFullCheck);
         const sceneMentionsFootwear = OUTFIT_FOOTWEAR_ITEM_RE.test(sceneFullCheck);
+        const sceneCombatOrPropActive = SCENE_COMBAT_OR_PROP_ACTIVE_RE.test(sceneFullCheck) || sceneMentionsArmorOrWeapon;
 
         if (hasFullOutfitOverride) {
             if (/\barmor\b/i.test(outfitNormCheck) && !sceneMentionsArmorOrWeapon) autoConflictNegatives.push('armor');
-            if (/\b(?:cape|cloak|fur collar)\b/i.test(outfitNormCheck) && !sceneMentionsCape) autoConflictNegatives.push('cape, fur collar');
-            if (/\b(?:bow|sword|katana|weapon|gun|spear|staff)\b/i.test(outfitNormCheck) && !sceneMentionsArmorOrWeapon) autoConflictNegatives.push('weapon, bow');
+            if (/\b(?:cape|cloak|fur collar)\b/i.test(outfitNormCheck) && !sceneMentionsCapeOrHat) autoConflictNegatives.push('cape, cloak, fur collar');
+            if (/\b(?:top hat|headwear|crown|tiara)\b/i.test(outfitNormCheck) && !sceneMentionsCapeOrHat) autoConflictNegatives.push('hat, headwear');
+            if (OUTFIT_WEAPON_ARMOR_ITEM_RE.test(outfitNormCheck) && !sceneMentionsArmorOrWeapon) autoConflictNegatives.push('weapon, bow, sword, rifle');
             if (OUTFIT_FOOTWEAR_ITEM_RE.test(outfitNormCheck) && (hasBarefootScene || !sceneMentionsFootwear)) autoConflictNegatives.push('boots, shoes');
             outfitText = '';
-        } else if (hasBarefootScene || (hasIndoorIntimate && !sceneMentionsArmorOrWeapon)) {
+        } else {
             const keptOutfit = [];
-            for (const item of outfitText.split(/[\n,]+/).map(s => s.trim()).filter(Boolean)) {
+            for (const item of splitRawTagList(outfitText)) {
                 const itemNorm = normUnderscoreSpace(item);
-                if (hasBarefootScene && (OUTFIT_FOOTWEAR_ITEM_RE.test(itemNorm) || /\bbandaged\b/i.test(itemNorm))) {
+                if (hasBarefootScene && (OUTFIT_FOOTWEAR_ITEM_RE.test(itemNorm) || /\bbandaged|leg wraps\b/i.test(itemNorm))) {
+                    continue;
+                }
+                if (hasBareLegsScene && /\b(?:pantyhose|tights|leggings|pants|tight pants|trousers|jeans)\b/i.test(itemNorm) && !sceneFullCheck.toLowerCase().includes(itemNorm.toLowerCase())) {
                     continue;
                 }
                 if (hasIndoorIntimate && !sceneMentionsArmorOrWeapon && OUTFIT_WEAPON_ARMOR_ITEM_RE.test(itemNorm)) {
+                    continue;
+                }
+                if (hasIndoorIntimate && !sceneMentionsCapeOrHat && OUTFIT_HEAVY_OUTER_HEADWEAR_RE.test(itemNorm)) {
+                    continue;
+                }
+                if (!sceneCombatOrPropActive && OUTFIT_HELD_PROP_VFX_RE.test(itemNorm) && !sceneFullCheck.toLowerCase().includes(itemNorm.toLowerCase())) {
                     continue;
                 }
                 keptOutfit.push(item);
@@ -779,23 +1244,37 @@ export function mergeVisualPrompt({
             if (hasBarefootScene && OUTFIT_FOOTWEAR_ITEM_RE.test(outfitNormCheck) && !sceneMentionsFootwear) {
                 autoConflictNegatives.push('boots, shoes, socks');
             }
-            if (hasIndoorIntimate && !sceneMentionsArmorOrWeapon && /\b(?:bow|sword|weapon)\b/i.test(outfitNormCheck)) {
+            if ((hasIndoorIntimate || !sceneCombatOrPropActive) && !sceneMentionsArmorOrWeapon && /\b(?:bow|sword|rapier|rifle|weapon|floating weapon)\b/i.test(outfitNormCheck)) {
                 autoConflictNegatives.push('weapon');
             }
             outfitText = keptOutfit.join(', ');
         }
     }
 
-    const dedupedTagPrompt = splitAndDedupeTags([
-        parsedPrefix.cleanText,
-        parsedQuality.cleanText,
+    const prefixDeduped = splitAndDedupeTags([parsedPrefix.cleanText, parsedQuality.cleanText]);
+    const rawCoreMerged = splitAndDedupeTags([
         promotedSubjects,
         anchorText,
         outfitText,
         sceneText,
     ]);
-    const cleanPrompt = sceneProsePart
-        ? `${dedupedTagPrompt}${dedupedTagPrompt ? '. ' : ''}${sceneProsePart}`
+    const orderedCoreList = orderAndBudgetCoreTags(splitRawTagList(rawCoreMerged), {
+        softBudget: pipeline === 'jiuguan_v1_anima' ? 50 : 46,
+        isMultiSubject: hasMultiSubjectScene,
+    });
+    const dedupedTagPrompt = splitAndDedupeTags([prefixDeduped, orderedCoreList.join(', ')]);
+
+    const isMaleDriverPassengerCabin = /\bmale[_ ]driver\b/i.test(dedupedTagPrompt) && /\bpassenger[_ ]seat\b/i.test(dedupedTagPrompt);
+    let effectiveProse = explicitProsePart
+        || (pipeline === 'jiuguan_v1_anima'
+            ? synthesizeAnimaSpatialClause(orderedCoreList, { isMultiSubject: hasMultiSubjectScene })
+            : '');
+    if (isMaleDriverPassengerCabin && effectiveProse && !/\bleft[- ]hand drive\b|\bno steering wheel in front of her\b/i.test(effectiveProse)) {
+        effectiveProse = `Left-hand drive car cabin viewed toward the right front passenger seat (no steering wheel on the girl's side): ${effectiveProse}`;
+    }
+
+    const cleanPrompt = effectiveProse
+        ? `${dedupedTagPrompt}${dedupedTagPrompt ? '. ' : ''}${effectiveProse}`
         : dedupedTagPrompt;
 
     const loraTags = combinedLoras.map(l => {
@@ -808,7 +1287,18 @@ export function mergeVisualPrompt({
         ? `${cleanPrompt}${cleanPrompt ? ', ' : ''}${loraTags.join(', ')}`
         : cleanPrompt;
 
-    const negativePrompt = splitAndDedupeTags([baseNegative, extraNegative, autoConflictNegatives.join(', ')]);
+    const isStrictPairScene = hasMultiSubjectScene
+        && /\b1girl\b/i.test(dedupedTagPrompt)
+        && /\b1boy\b/i.test(dedupedTagPrompt)
+        && !/\b(?:2boys|3boys|multiple[_ ]boys|2girls|3girls|multiple[_ ]girls|threesome|group|mmf|ffm)\b/i.test(dedupedTagPrompt);
+
+    const negativePrompt = splitAndDedupeTags([
+        baseNegative,
+        extraNegative,
+        hasMultiSubjectScene ? 'extra legs, three legs, extra arms, three hands, fused limbs' : '',
+        isStrictPairScene ? '2boys, multiple boys, 2girls, multiple girls, clone' : '',
+        autoConflictNegatives.join(', '),
+    ]);
 
     return {
         prompt,
@@ -825,17 +1315,271 @@ export function extractSceneImgTags(text) {
     const re = /<(?:scene_img|img_prompt)>([\s\S]*?)<\/(?:scene_img|img_prompt)>/gi;
     let match;
     while ((match = re.exec(src)) !== null) {
-        const inner = String(match[1] || '').replace(/\s+/g, ' ').trim();
+        const inner = String(match[1] || '').trim();
         if (inner) results.push(inner);
     }
     return results;
 }
 
+const FOCUS_SKIN_BODY_TRAIT_RE = /^(?:(?:pale|fair|dark|tan|tanned|olive|white|porcelain) skin|dark-skinned female|slender|curvy|plump|muscular female|(?:flat|small|medium|large|huge|gigantic) (?:chest|breasts)|wide hips|narrow waist|thick thighs|(?:fox|cat|wolf|demon|dragon) tails?|multiple tails|fluffy tail)$/i;
+const EXTREME_BODY_FOCUS_RE = /\b(?:foot focus|feet focus|sole focus|toes focus|hand focus|hands focus|breast focus|nipple focus|ass focus|hip focus|thigh focus|pussy focus|penis focus|groin focus|mouth focus|lips focus|neck focus|collarbone focus|object focus|weapon focus)\b/i;
+
+export function extractFocusTraitAnchor(anchorTags, shotTags = '') {
+    const list = splitRawTagList(anchorTags);
+    if (!list.length) return '';
+    const shotNorm = normUnderscoreSpace(shotTags).toLowerCase();
+    const isUpperSkinFocus = /\b(?:breast focus|neck focus|collarbone focus|mouth focus|lips focus)\b/.test(shotNorm);
+    const kept = [];
+    for (const raw of list) {
+        const norm = normUnderscoreSpace(raw).toLowerCase().replace(/\\+([()])/g, '$1').trim();
+        if (FOCUS_SKIN_BODY_TRAIT_RE.test(norm)) {
+            if (/\b(?:breasts|chest)\b/.test(norm) && !isUpperSkinFocus) continue;
+            if (/\btails?\b/.test(norm) && /\b(?:foot focus|feet focus|hand focus|hands focus|mouth focus)\b/.test(shotNorm)) continue;
+            kept.push(raw);
+        }
+    }
+    return splitAndDedupeTags([kept.join(', ')]);
+}
+
+function parseShotHeaderToken(token) {
+    const t = String(token || '').trim();
+    if (!t) return null;
+    if (/^(?:portrait|竖图|竖屏|竖版|立绘)$/i.test(t)) return { kind: 'aspect', value: 'portrait' };
+    if (/^(?:landscape|横图|横屏|横版|cg)$/i.test(t)) return { kind: 'aspect', value: 'landscape' };
+    if (/^(?:cinema|wide|widescreen|电影|宽屏)$/i.test(t)) return { kind: 'aspect', value: 'cinema' };
+    if (/^(?:square|方图|方形)$/i.test(t)) return { kind: 'aspect', value: 'square' };
+    if (/^(?:cutaway|offscreen|other|env|scenery|切镜|他处|环境|远景他处|配角)$/i.test(t)) return { kind: 'role', value: 'cutaway' };
+    if (/^(?:focus|detail|macro|closeup|特写|局部|细节)$/i.test(t)) return { kind: 'role', value: 'focus' };
+    if (/^(?:anchor|main|heroine|主镜|角色|在场)$/i.test(t)) return { kind: 'role', value: 'anchor' };
+    return { kind: 'title', value: t };
+}
+
+function inferShotRoleAndAspect(tagsText, {
+    explicitRole = '',
+    explicitAspect = '',
+    defaultAspect = 'portrait',
+    anchorIsFemale = true,
+    mainCharPromptTag = '',
+    isMultiShot = false,
+} = {}) {
+    const { tagPart } = splitSceneTagsAndProse(tagsText);
+    const norm = normUnderscoreSpace(tagPart).toLowerCase().replace(/\\+([()])/g, '$1');
+
+    let role = explicitRole;
+    if (!role) {
+        const hasNoHumans = /\b(?:no humans|scenery only|landscape only|empty room|empty street|architecture focus)\b/.test(norm);
+        const hasFemalePresence = /\b(?:1girl|2girls|3girls|multiple girls|girl|woman|female|breasts|nightgown|slip dress|skirt|pantyhose|bra|panties|bikini)\b/.test(norm);
+        const hasOtherIndependentSubjects = /\b(?:1boy|2boys|3boys|4boys|multiple boys|boys|children|kids|crowd|soldiers|guards|monsters|men|male focus)\b/.test(norm);
+        const explicitBooruChars = [...tagPart.matchAll(/\b([a-z0-9_.'\-]+_\([a-z0-9_.'\-]+\))/gi)].map(m => m[1].toLowerCase());
+        const hasDifferentNamedCharOnly = Boolean(mainCharPromptTag)
+            && explicitBooruChars.length > 0
+            && !explicitBooruChars.includes(mainCharPromptTag.toLowerCase())
+            && !norm.includes(normUnderscoreSpace(mainCharPromptTag).toLowerCase().replace(/[()]/g, '').trim());
+
+        const isExtremeBodyCloseUp = (
+            EXTREME_BODY_FOCUS_RE.test(norm)
+            || (/\bclose-up\b/.test(norm) && /\b(?:foot massage|holding foot|bare feet|soles|holding hands|interlocked fingers)\b/.test(norm))
+        ) && !/\b(?:face focus|looking at viewer|looking up|upper body|cowboy shot|full body)\b/.test(norm);
+
+        if (hasNoHumans || hasDifferentNamedCharOnly || (anchorIsFemale && !hasFemalePresence && hasOtherIndependentSubjects && !isExtremeBodyCloseUp)) {
+            role = 'cutaway';
+        } else if (isExtremeBodyCloseUp) {
+            role = 'focus';
+        } else {
+            role = 'anchor';
+        }
+    }
+
+    let aspect = ASPECT_PRESETS[explicitAspect] ? explicitAspect : '';
+    if (!aspect) {
+        if (isMultiShot) {
+            if (/\b(?:wide shot|establishing shot|panorama|street|alley|battlefield|multiple boys|children|crowd|sitting on lap|from side|lying|on bed|onsen|hot spring|foot focus|feet focus)\b/.test(norm)
+                && !/\b(?:portrait|face focus|upper body|standing)\b/.test(norm)) {
+                aspect = 'landscape';
+            } else if (/\b(?:face focus|upper body|portrait|looking out window)\b/.test(norm)) {
+                aspect = 'portrait';
+            }
+        }
+        if (!aspect) {
+            aspect = ASPECT_PRESETS[defaultAspect] ? defaultAspect : 'portrait';
+        }
+    }
+
+    return { role, aspect };
+}
+
+export function parseStoryboardShots(rawInput, {
+    defaultAspect = 'portrait',
+    maxShots = 4,
+    anchorTags = '',
+    mainCharPromptTag = '',
+} = {}) {
+    const blocks = (Array.isArray(rawInput) ? rawInput : [rawInput])
+        .map(x => String(x ?? '').trim())
+        .filter(Boolean);
+    if (!blocks.length) return [];
+
+    const limit = Math.max(1, Math.min(6, Math.round(Number(maxShots) || 4)));
+    const rawSegments = [];
+
+    for (const block of blocks) {
+        if (block.startsWith('[') && block.endsWith(']') && /"tags"|"prompt"/i.test(block)) {
+            try {
+                const arr = JSON.parse(block);
+                if (Array.isArray(arr)) {
+                    for (const item of arr) {
+                        if (typeof item === 'string' && item.trim()) rawSegments.push(item.trim());
+                        else if (item && typeof item === 'object') {
+                            const t = String(item.tags || item.prompt || '').trim();
+                            if (!t) continue;
+                            const h = [item.title, item.aspect, item.role].filter(Boolean).join(' | ');
+                            rawSegments.push(h ? `[${h}] ${t}` : t);
+                        }
+                    }
+                    continue;
+                }
+            } catch { /* fall through to text parsing */ }
+        }
+
+        if (block.includes('||')) {
+            for (const part of block.split(/\s*\|\|\s*/)) {
+                const clean = part.replace(/\s+/g, ' ').trim();
+                if (clean) rawSegments.push(clean);
+            }
+            continue;
+        }
+
+        const lines = block.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        const numberedOrBracketedLines = lines.filter(l => /^(?:\[[^\]\n]{1,64}\]|(?:shot|panel|frame|镜头|分镜)\s*\d+\s*(?:\([^)]*\))?\s*[:：\-])/i.test(l));
+        if (lines.length >= 2 && numberedOrBracketedLines.length >= 2) {
+            for (const l of lines) {
+                if (l) rawSegments.push(l);
+            }
+        } else {
+            rawSegments.push(block.replace(/\s+/g, ' ').trim());
+        }
+    }
+
+    const anchorNorm = normUnderscoreSpace(anchorTags).toLowerCase();
+    const anchorIsFemale = !anchorNorm || !/\b(?:1boy|male focus)\b/.test(anchorNorm) || /\b(?:1girl|female|girl|breasts)\b/.test(anchorNorm);
+    const isMultiShot = rawSegments.length > 1;
+    const shots = [];
+
+    for (let i = 0; i < rawSegments.length && shots.length < limit; i += 1) {
+        let seg = rawSegments[i].trim();
+        if (!seg) continue;
+
+        let explicitTitle = '';
+        let explicitAspect = '';
+        let explicitRole = '';
+
+        const bracketMatch = /^\[([^\]\n]{1,72})\]\s*[:：\-]?\s*([\s\S]+)$/.exec(seg);
+        const prefixMatch = !bracketMatch
+            ? /^(?:shot|panel|frame|镜头|分镜)\s*(\d+)\s*(?:[（(]([^)\n]{1,48})[)）])?\s*[:：\-]\s*([\s\S]+)$/i.exec(seg)
+            : null;
+
+        if (bracketMatch) {
+            const headerParts = bracketMatch[1].split(/\s*[|｜/]\s*/).map(s => s.trim()).filter(Boolean);
+            seg = bracketMatch[2].trim();
+            const titleParts = [];
+            for (const hp of headerParts) {
+                const parsed = parseShotHeaderToken(hp);
+                if (!parsed) continue;
+                if (parsed.kind === 'aspect') explicitAspect = parsed.value;
+                else if (parsed.kind === 'role') explicitRole = parsed.value;
+                else titleParts.push(parsed.value.replace(/^(?:shot|panel|frame|镜头|分镜)\s*\d+\s*[·:：\-]?\s*/i, '').trim() || parsed.value);
+            }
+            explicitTitle = titleParts.join(' · ').trim();
+        } else if (prefixMatch) {
+            seg = prefixMatch[3].trim();
+            if (prefixMatch[2]) {
+                for (const hp of prefixMatch[2].split(/\s*[|｜/]\s*/)) {
+                    const parsed = parseShotHeaderToken(hp);
+                    if (!parsed) continue;
+                    if (parsed.kind === 'aspect') explicitAspect = parsed.value;
+                    else if (parsed.kind === 'role') explicitRole = parsed.value;
+                    else if (!explicitTitle) explicitTitle = parsed.value;
+                }
+            }
+        }
+
+        const cleanTags = seg.replace(/^[,;\s]+|[,;\s]+$/g, '').trim();
+        if (!cleanTags) continue;
+
+        const { role, aspect } = inferShotRoleAndAspect(cleanTags, {
+            explicitRole,
+            explicitAspect,
+            defaultAspect,
+            anchorIsFemale,
+            mainCharPromptTag,
+            isMultiShot,
+        });
+
+        let fallbackTitle = '';
+        if (isMultiShot && !explicitTitle) {
+            if (role === 'cutaway') fallbackTitle = '切镜画面';
+            else if (role === 'focus') fallbackTitle = '细节特写';
+            else if (/\b(?:close-up|face focus)\b/i.test(cleanTags)) fallbackTitle = '神态近景';
+            else if (i === 0) fallbackTitle = '主镜全景';
+            else fallbackTitle = `分镜 ${shots.length + 1}`;
+        }
+
+        shots.push({
+            index: shots.length + 1,
+            title: explicitTitle || fallbackTitle,
+            aspect,
+            role,
+            tags: cleanTags,
+        });
+    }
+
+    const total = shots.length;
+    return shots.map((s, idx) => ({
+        ...s,
+        index: idx + 1,
+        total,
+    }));
+}
+
+export function formatStoryboardShotsText(shots) {
+    const list = Array.isArray(shots) ? shots.filter(s => s?.tags) : [];
+    if (list.length === 0) return '';
+    if (list.length === 1 && !list[0].title && (!list[0].role || list[0].role === 'anchor')) {
+        return list[0].tags;
+    }
+    return list
+        .map((s, i) => {
+            const head = [
+                s.title || `分镜${i + 1}`,
+                s.aspect || 'portrait',
+                s.role || 'anchor',
+            ].join(' | ');
+            return `[${head}] ${s.tags}`;
+        })
+        .join('\n||\n');
+}
+
 export function stripThinkingBlocks(text) {
     let out = String(text || '');
-    out = out.replace(/<(?:think|thought|reasoning)>[\s\S]*?<\/(?:think|thought|reasoning)>/gi, '').trim();
+    out = out.replace(/<(?:think(?:ing|_[a-z0-9_]+)?|thought|reasoning)>[\s\S]*?<\/(?:think(?:ing|_[a-z0-9_]+)?|thought|reasoning)>/gi, '').trim();
     out = out.replace(/^```(?:json|text|markdown)?\s*/i, '').replace(/\s*```$/i, '');
     return out.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+}
+
+export function cleanStoryTextForVisualExtraction(text) {
+    let out = String(text || '');
+    if (!out) return '';
+    out = out
+        .replace(/<(?:think(?:ing|_[a-z0-9_]+)?|thought|reasoning)>[\s\S]*?<\/(?:think(?:ing|_[a-z0-9_]+)?|thought|reasoning)>/gi, '')
+        .replace(/<(?:scene_img|img_prompt)>[\s\S]*?<\/(?:scene_img|img_prompt)>/gi, '')
+        .replace(/<(?:options|choices)>[\s\S]*?<\/(?:options|choices)>/gi, '')
+        .replace(/<[a-z0-9_]*director>[\s\S]*?<\/[a-z0-9_]*director>/gi, '')
+        .replace(/<(?:dy_contest|action_info|status_bar|statusbar|summary|updatevariable|mvu_update)>[\s\S]*?<\/(?:dy_contest|action_info|status_bar|statusbar|summary|updatevariable|mvu_update)>/gi, '')
+        .replace(/<StatusPlaceHolderImpl\s*\/?>/gi, '')
+        .replace(/<\/?game>/gi, '')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+    return out;
 }
 
 export function mapSamplerToComfy(samplerName) {
@@ -1307,6 +2051,10 @@ export function buildComfyJiuguanV1Graph({
         outWidth = targetWidth;
         outHeight = targetHeight;
     } else if (effectiveMode === 'tiled_usdu') {
+        const usduSafeDenoise = MULTI_SUBJECT_SCENE_RE.test(normUnderscoreSpace(prompt))
+            || String(prompt || '').split(',').length >= 38
+            ? Math.min(refineDenoise, 0.14)
+            : refineDenoise;
         graph['30'] = {
             class_type: 'UpscaleModelLoader',
             inputs: { model_name: chosenUpscaler },
@@ -1325,7 +2073,7 @@ export function buildComfyJiuguanV1Graph({
                 cfg: refineCfg,
                 sampler_name: refineSampler,
                 scheduler: refineScheduler,
-                denoise: refineDenoise,
+                denoise: usduSafeDenoise,
                 upscale_model: ['30', 0],
                 mode_type: 'Linear',
                 tile_width: v.animaUsduTileSize,
@@ -2298,6 +3046,7 @@ export async function generateImage(win, visual, request = {}, { owner = null, r
             sceneTags: request.sceneTags || request.prompt || '',
             loras: request.loras || [],
             backend: 'comfy',
+            pipeline: 'jiuguan_v1_anima',
             baseNegative: effectiveVisual.animaNegative,
             extraNegative: request.extraNegative || '',
         })
@@ -2309,6 +3058,7 @@ export async function generateImage(win, visual, request = {}, { owner = null, r
             sceneTags: request.sceneTags || request.prompt || '',
             loras: request.loras || [],
             backend,
+            pipeline: backend === 'comfy' ? comfyPipeline : 'webui_sdxl',
             baseNegative: effectiveVisual.negativePrompt,
             extraNegative: [styleObj.negative, request.extraNegative].filter(Boolean).join(', '),
         }));
@@ -2841,7 +3591,7 @@ export function detectCharacterCardClues({ characterName = '', description = '',
     let m;
     while ((m = enRe.exec(headText)) !== null) {
         const cand = m[1].trim();
-        if (GENERIC_NON_CHARACTER_NAMES.has(cand.toLowerCase()) || /^(character|profile|lol|rpg|r18|nsfw|sfw|v1|v2|v3|oc|ai|card|name|title|desc|bio|info|id|hp|ap|ad|ip|league of legends|genshin impact|azur lane|blue archive|arknights)$/i.test(cand)) {
+        if (GENERIC_NON_CHARACTER_NAMES.has(cand.toLowerCase()) || /^(character|profile|lol|rpg|r18|nsfw|sfw|v1|v2|v3|oc|ai|card|name|title|desc|bio|info|id|hp|ap|ad|ip|mvu|st|mod|ver|beta|alpha|remake|fix|edition|system|director|status|game|world|era|sillytavern|tavern|league of legends|genshin impact|azur lane|blue archive|arknights)$/i.test(cand)) {
             continue;
         }
         pushQ(cand);
@@ -2925,8 +3675,13 @@ export async function searchLocalBooruCharacters(win, query, { seriesHint = '', 
         else if (zhSegments.some(seg => seg === q || seg.toLowerCase() === qLower)) score = Math.max(score, 95);
         else if (q.length >= 3 && zh && (zh.includes(q) || (zh.length >= 3 && q.includes(zh)))) score = Math.max(score, 80);
         else if (q.length >= 2 && zh && seriesNorm && workNorm && workNorm.includes(seriesNorm) && (zh.includes(q) || (zh.length >= 2 && q.includes(zh)))) score = Math.max(score, 80);
-        else if (qNorm.length >= 3 && (tagBase.startsWith(qNorm) || tagBase.includes(qNorm) || tag.toLowerCase().includes(qLower.replace(/\s+/g, '_')))) {
-            score = Math.max(score, 70);
+        else if (qNorm.length >= 3) {
+            const tagWords = tagBase.split(/\s+/).filter(Boolean);
+            const wordExact = tagWords.includes(qNorm);
+            const wordPrefix = qNorm.length >= 4 && tagWords.some(w => w.startsWith(qNorm));
+            const fullSubstr = qNorm.length >= 6 && tagBase.includes(qNorm);
+            if (wordExact) score = Math.max(score, 78);
+            else if (wordPrefix || fullSubstr) score = Math.max(score, 70);
         }
         if (score === 0) continue;
 
@@ -3163,7 +3918,7 @@ export async function lookupCharacterBooruTags(win, {
     const clues = detectCharacterCardClues({ characterName, description, worldbookText });
     const effectiveSeries = String(seriesHint || clues.seriesHint || '').trim();
     const normCharName = String(characterName || '').trim().toLowerCase();
-    if (!String(query || '').trim() && (GENERIC_NON_CHARACTER_NAMES.has(normCharName) || /沙盒|群芳谱|冒险录|合集/.test(String(characterName || '')))) {
+    if (!String(query || '').trim() && (GENERIC_NON_CHARACTER_NAMES.has(normCharName) || /沙盒|群芳谱|冒险录|合集|模拟器|重做版?|优化|改版|世界书|状态栏|末日战斗|\bmvu\b/i.test(String(characterName || '')))) {
         return {
             matched: false,
             characterRawTag: '',
@@ -3330,6 +4085,8 @@ export async function extractVisualTagsWithLLM(win, {
     characterAppearanceHint = '',
     availableLoras = [],
     useAnima = false,
+    storyboardMode = 'single',
+    maxShots = 3,
     signal = null,
 } = {}) {
     const ctx = getCtx(win);
@@ -3417,12 +4174,13 @@ Rules:
                 ? [booruMatch.characterPromptTag, booruMatch.seriesPromptTag].filter(Boolean).join(', ')
                 : splitAndDedupeTags(String(parsed.canonicalCharacterTags || '').split(',').map(formatBooruTagForPrompt));
 
-            const mergedAppearance = splitAndDedupeTags([
+            const rawMergedAppearance = splitAndDedupeTags([
                 subjectTags,
                 canonicalSegment,
                 booruMatch?.matched ? booruMatch.signatureTags.join(', ') : '',
                 restAppearance,
             ]);
+            const mergedAppearance = sanitizeSelfContradictoryTraits(rawMergedAppearance).join(', ');
 
             return {
                 appearanceTags: mergedAppearance,
@@ -3460,23 +4218,47 @@ Rules:
             : `\n- Partial anchor tags exist (${anchorTags}), so you MUST STILL explicitly include the character's canonical hair color, hair length/style, eye color, and distinctive physical traits along with the current action, outfit/state, framing, and background.`
         : `\n- No fixed visual anchor is saved yet: ALWAYS explicitly include the character's canonical hair color, hair length/style, eye color, and distinctive physical traits in addition to the scene, pose, and clothing state.`;
 
+    const clampedMaxShots = Math.max(1, Math.min(4, Math.round(Number(maxShots) || 3)));
+    const effSbMode = clampedMaxShots <= 1 ? 'single' : (STORYBOARD_MODES[storyboardMode] ? storyboardMode : 'single');
+
     const animaHybridRule = useAnima
-        ? `\n- Because the active Anima (Qwen3) diffusion encoder understands spatial prose, AFTER the comma-separated Danbooru tags, append a period ". " followed by ONE concise English sentence (20-35 words) explicitly clarifying spatial ownership (who wears what, how they are seated/positioned, and whose hand touches which body part).`
+        ? `\n- Because the active Anima (Qwen3) diffusion encoder understands spatial prose, AFTER each shot's comma-separated Danbooru tags, append a period ". " followed by ONE concise English sentence (18-32 words) explicitly clarifying spatial ownership for THAT shot (who wears what, how they are positioned, and whose hand touches which body part).`
         : '';
 
-    const systemPrompt = `You are a Stable Diffusion / IllustriousXL / Anima visual director for roleplay chats.
-Convert the latest story message into a single comma-separated English Danbooru/Rule34 tag list depicting ONE physically coherent visual freeze-frame.
-Rules:
-- Put subject count first (e.g. 1girl, solo OR 1girl, 1boy, hetero, dark-haired_male, faceless_male). When an unspecified male protagonist/POV partner appears alongside a light-haired heroine, include dark-haired_male, faceless_male so her hair color does not bleed onto him.
-- If the character belongs to a known anime or game IP and the fixed anchor does not already specify it, include the canonical Danbooru/Rule34 character and franchise tags in exact underscore format WITHOUT backslash escaping (e.g. ashe_(league_of_legends), ahri_(league_of_legends), league_of_legends).
-- Pick ONE cohesive pose from the ending or climax of the passage instead of stacking every sequential action. Never stack more than 2 hand-contact tags at opposite ends of the body; if sitting_on_lap / cuddling while holding or massaging bare feet, ALWAYS include knees_up, legs_folded, from_side so her feet are tucked up on his lap within natural arm reach.
-- State ONLY her current outfit/undressed/barefoot state in this exact scene (e.g. blue_nightgown, silk_slip_dress, strap_slip, barefoot); NEVER include default battle armor, cape, boots, or weapons when she is in indoor/sleepwear/intimate attire.
-- Keep the tag part under 42 tags. Output ONLY the prompt text, no <scene_img> wrapper, no explanation, no quotes.${anchorInstruction}${animaHybridRule}`;
+    const storyboardRuleBlock = effSbMode === 'single'
+        ? `- Pick ONE cohesive pose from the ending or climax of the passage instead of stacking every sequential action. Never stack more than 2 hand-contact tags at opposite ends of the body; if sitting_on_lap / cuddling while holding or massaging bare feet, ALWAYS include knees_up, legs_folded, from_side so her feet are tucked up on his lap within natural arm reach.
+- Keep the tag part under 42 tags. Output ONLY the single-shot prompt text, no <scene_img> wrapper, no explanation, no quotes.`
+        : effSbMode === 'multi'
+            ? `- Decompose this passage into 2 to ${clampedMaxShots} complementary cinematic storyboard shots separated by "\n||\n".
+- Format EVERY shot strictly as:
+  [简短中文镜头标题 | landscape或portrait | anchor或focus或cutaway] comma-separated English Danbooru tags${useAnima ? '. Concise English spatial sentence.' : ''}
+- Choose the best directorial split for the passage:
+  1) Cross-space / POV Cutaway (e.g. someone watching at a window + children fighting in the street below): Shot 1 depicts the observer ([窗边俯视 | portrait | anchor] ...); Shot 2 depicts what they see ([街巷打斗 | landscape | cutaway] 3boys, multiple_boys, children, fighting, from_above, street...). Use "cutaway" whenever the main heroine is NOT inside that shot and write complete standalone subject/scene tags!
+  2) Intimate / Multi-Action Scene (e.g. indoor cuddling, kissing, undressing, foot warming, love scene, or multi-beat combat): vary camera angles and focal distances across shots — Shot 1 medium-wide establishing pose ([壁炉横坐相拥 | landscape | anchor] ...), Shot 2 distinct angle / emotional expression close-up ([微醺仰视特写 | portrait | anchor] close-up, from_above, looking_up, watery_eyes, blush, parted_lips...), Shot 3 sensory touch or action close-up ([掌心暖足特写 | landscape | focus] close-up, foot_focus, bare_feet, soles, five_toes, large_male_hand, holding_foot, foot_massage...). Use "focus" when zooming tightly onto hands/feet/body contact with no head in frame!
+- Keep each shot's tag part concise (22-38 tags per shot), physically coherent, with NO <scene_img> wrapper, NO numbering prose, and NO quotes.`
+            : `- Smart Storyboard Mode (1 to ${clampedMaxShots} shots):
+  * If the passage is a simple single-location conversation or static moment, output just ONE single-shot tag line (no header needed).
+  * If the passage depicts EITHER (a) a cross-space / POV cutaway (e.g. watching out a window while kids fight downstairs, indoor listener + outdoor commotion) OR (b) a rich multi-beat intimate / romantic / combat sequence with distinct angles and tactile actions, split into 2 to ${clampedMaxShots} shots separated by "\n||\n", each formatted as:
+    [简短中文镜头标题 | landscape或portrait | anchor或focus或cutaway] comma-separated English Danbooru tags${useAnima ? '. Concise English spatial sentence.' : ''}
+  * Role flags: "anchor" = main heroine visible; "focus" = tight body-part/touch close-up without head (e.g. close-up, foot_focus, holding_foot); "cutaway" = main heroine NOT in frame (e.g. kids fighting in street below, distant event, male solo shot — write full standalone tags).
+- Output ONLY the prompt text (1 shot or "||"-separated shots), no <scene_img> wrapper, no commentary, no quotes.`;
 
-    const rawMsg = String(messageText || '').replace(/<(?:scene_img|img_prompt)>[\s\S]*?<\/(?:scene_img|img_prompt)>/gi, '').trim();
-    const trimmedMsg = rawMsg.length > 3600
-        ? `${rawMsg.slice(0, 1800)}\n...\n${rawMsg.slice(-1800)}`
-        : rawMsg;
+    const systemPrompt = `You are a Stable Diffusion / IllustriousXL / Anima visual storyboard director for roleplay chats.
+Convert the latest story message into high-precision English Danbooru/Rule34 visual prompt(s).
+Rules:
+- Put subject count first in every character shot (e.g. 1girl, solo OR 1girl, 1boy, hetero, black-haired_male, faceless_male). When an unspecified male protagonist/POV partner appears alongside a heroine, include black-haired_male, faceless_male so her hair/ear traits do not bleed onto him.
+- If the main heroine belongs to a known anime or game IP and appears in an "anchor" shot (not "cutaway" and not headless "focus"), include her canonical Danbooru/Rule34 character and franchise tags in exact underscore format WITHOUT backslash escaping (e.g. ashe_(league_of_legends), ahri_(league_of_legends), league_of_legends).
+- State ONLY current outfit/undressed/barefoot state in this exact scene (e.g. blue_nightgown, silk_slip_dress, strap_slip, barefoot); NEVER include default battle armor, cape, boots, or weapons when in indoor/sleepwear/intimate attire.
+- NEVER use manga/comic symbol tags like "sigh", "sweatdrop", or "anger_vein" (use realistic facial tags like parted_lips, relieved, sweat instead).
+- In vehicle cabin scenes where the male protagonist drives and the heroine sits in the passenger seat, NEVER tag generic "driving" or "steering_wheel" onto a 1girl-focused shot; use "car_interior, passenger_seat, seatbelt" and explicitly state left-hand drive spatial separation. In action/outbreak cutaways, faithfully preserve specific antagonist uniforms, bloodstains, held weapons/tools (e.g. blood_splatter, bolt_cutters, metal_chain), crashed vehicles, and distant smoke plumes instead of generic "quiet_street".
+${storyboardRuleBlock}${anchorInstruction}${animaHybridRule}`;
+
+    const rawMsg = cleanStoryTextForVisualExtraction(messageText);
+    let trimmedMsg = rawMsg;
+    if (rawMsg.length > 4200) {
+        const midStart = Math.max(1400, Math.floor(rawMsg.length / 2) - 700);
+        trimmedMsg = `${rawMsg.slice(0, 1400)}\n...\n${rawMsg.slice(midStart, midStart + 1400)}\n...\n${rawMsg.slice(-1400)}`;
+    }
 
     const prompt = [
         characterName ? `Character: ${characterName}` : '',

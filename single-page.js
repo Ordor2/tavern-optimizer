@@ -2025,9 +2025,14 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
             panelOpen = false; pickerOpen = false; render();
             host.__TCT_OPEN_VISUAL__?.();
         },
+        getVisualEnabled: () => settings?.visual?.enabled !== false,
+        toggleVisualEnabled: () => {
+            host.__TCT_TOGGLE_VISUAL_ENABLED__?.();
+        },
         select: key => { const session = sessions.get(key); if (session) return openSession(session); },
         close: closeTab,
-        add: () => { pickerMemo = null; showPicker(); },
+        add: () => { pickerMemo = { intent: 'open' }; showPicker(); },
+        addFresh: () => { pickerMemo = { intent: 'new' }; showPicker(); },
         menu: () => {
             panelOpen = !panelOpen || pickerOpen; pickerOpen = false;
             controlsKey = null; render();
@@ -2219,8 +2224,10 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
         const content = doc.createDocumentFragment();
         const row = element('div', 'tct-row');
         const heading = element('span', 'tct-heading', '全部对话');
-        const add = button('＋ 打开对话', showPicker, '打开对话'); add.classList.add('tct-add');
-        row.append(heading, add, iconButton('收起', 'minus', () => { panelOpen = false; render(); }));
+        const fresh = button('＋ 新建对话', () => { pickerMemo = { intent: 'new' }; showPicker(); }, '新建对话');
+        fresh.classList.add('tct-add');
+        const add = button('打开对话', () => { pickerMemo = { intent: 'open' }; showPicker(); }, '按文件夹浏览并打开对话');
+        row.append(heading, fresh, add, iconButton('收起', 'minus', () => { panelOpen = false; render(); }));
         content.append(row);
         const all = [...sessions.values()];
         if (storageStatus.state === 'failed' || storageStatus.state === 'limited') {
@@ -2246,8 +2253,12 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
             open.append(stablePortrait('card:' + session.key, session), copy); sessionRow.append(open);
             const more = iconButton('会话操作', 'more', () => { controlsKey = controlsKey === session.key ? null : session.key; render(); });
             more.setAttribute('aria-expanded', String(controlsKey === session.key)); sessionRow.append(more); card.append(sessionRow);
-            if (controlsKey === session.key) {
+                if (controlsKey === session.key) {
                 const controls = element('div', 'tct-actions');
+                const sessionChar = session.avatar ? ctx().characters.find(c => c?.avatar === session.avatar) : null;
+                if (sessionChar) {
+                    controls.append(button('＋ 新开对话', () => void startFresh(sessionChar), `与「${sessionChar.name}」新建空白对话`));
+                }
                 if (status.busy) controls.append(button('停止生成', () => stopSession(session)));
                 if (here && !status.busy && nativeSaveFailures.has(session.key)) {
                     controls.append(button('重试原生保存', () => void retrySave(session)));
@@ -2325,44 +2336,58 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
     function showPicker() {
         const memo = pickerMemo; pickerMemo = null;
         pickerOpen = true; panelOpen = true;
+        const charFs = host.__TCT_CHAR_FS__;
+        const curAvatar = current().avatar;
+        const curChar = curAvatar ? ctx().characters.find(c => c?.avatar === curAvatar) || null : null;
+
+        if (charFs && typeof charFs.renderPickerView === 'function') {
+            let savedSort = 'recent';
+            try { savedSort = host.localStorage.getItem(SORT_KEY) || savedSort; } catch { /* optional */ }
+            if (!SORT_MODES.some(([v]) => v === savedSort)) savedSort = 'recent';
+
+            charFs.renderPickerView({
+                doc,
+                container: picker,
+                panel,
+                characters: ctx().characters,
+                currentCharacter: curChar,
+                initialState: memo,
+                sortModes: SORT_MODES,
+                initialSort: savedSort,
+                onSaveSort: saveSortMode,
+                sortCharactersFn: sortCharacters,
+                renderPortraitFn: portrait,
+                showRowsFn: showCharacterRows,
+                onOpenRecent: c => void openSession({ avatar: c.avatar }),
+                onStartNew: c => void startFresh(c),
+                onOpenHistory: (c, snapState) => {
+                    pickerMemo = snapState;
+                    void showHistory(c);
+                },
+                onClosePicker: () => {
+                    pickerOpen = false;
+                    render();
+                },
+                onLayout: () => ui.position(),
+            });
+            render();
+            if (memo?.scroll) panel.scrollTop = memo.scroll;
+            return;
+        }
+
         picker.replaceChildren();
         const row = element('div', 'tct-row');
         row.append(element('span', 'tct-heading', '打开对话'), button('返回', () => { pickerOpen = false; render(); }));
         const search = element('input'); search.id = 'tct-search'; search.placeholder = '搜索角色名称'; search.setAttribute('aria-label', '搜索角色名称');
         const sort = sortSelect();
-        if (memo) { search.value = memo.search; if (SORT_MODES.some(([value]) => value === memo.sort)) sort.value = memo.sort; }
+        if (memo?.search) search.value = memo.search;
+        if (memo?.sort && SORT_MODES.some(([value]) => value === memo.sort)) sort.value = memo.sort;
         const bar = element('div', 'tct-search-bar'); bar.append(search, sort);
-        const charFs = host.__TCT_CHAR_FS__;
-        let folderBar = null;
-        let folderSelect = null;
-        if (charFs && typeof charFs.listPickerOptions === 'function') {
-            folderBar = element('div', 'tct-picker-folder-bar');
-            folderSelect = element('select', 'tct-picker-folder-select');
-            folderSelect.setAttribute('aria-label', '按角色卡文件夹筛选');
-            for (const opt of charFs.listPickerOptions(ctx().characters)) {
-                const o = element('option', '', opt.label);
-                o.value = opt.value;
-                folderSelect.append(o);
-            }
-            if (memo && memo.folder !== undefined && [...folderSelect.options].some(o => o.value === memo.folder)) {
-                folderSelect.value = memo.folder;
-            }
-            const openFsBtn = button('管理', () => {
-                pickerOpen = false; panelOpen = false; render();
-                charFs.open(folderSelect.value);
-            }, '打开角色卡文件管理系统');
-            folderBar.append(folderSelect, openFsBtn);
-        }
         const list = element('div'); list.id = 'tct-character-list';
         const fill = () => {
             list.replaceChildren();
             const filter = search.value.toLocaleLowerCase();
-            const folderVal = folderSelect ? folderSelect.value : '__all__';
-            const characters = ctx().characters.filter(c => (
-                c?.avatar
-                && String(c.name || '').toLocaleLowerCase().includes(filter)
-                && (!charFs || charFs.matchesPickerFolder(c.avatar, folderVal))
-            ));
+            const characters = ctx().characters.filter(c => c?.avatar && String(c.name || '').toLocaleLowerCase().includes(filter));
             sortCharacters(characters, sort.value);
             showCharacterRows(list, characters, c => {
                 const item = element('div', 'tct-character-choice');
@@ -2370,12 +2395,13 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
                 const copy = element('span', 'tct-character-copy', c.name);
                 copy.append(element('span', 'tct-muted', '最近聊天'));
                 recent.append(portrait(c), copy);
-                const history = button('其他对话', () => {
-                    pickerMemo = { search: search.value, sort: sort.value, folder: folderSelect?.value, scroll: panel.scrollTop, count: list.querySelectorAll('.tct-character-choice').length };
+                const freshBtn = button('＋ 新建', () => void startFresh(c), `与「${c.name}」新建对话`);
+                const history = button('历史', () => {
+                    pickerMemo = { search: search.value, sort: sort.value, scroll: panel.scrollTop, count: list.querySelectorAll('.tct-character-choice').length };
                     void showHistory(c);
                 }, `${c.name}的其他对话`);
                 const arrow = element('span', 'tct-history-arrow', '→'); arrow.setAttribute('aria-hidden', 'true'); history.append(arrow);
-                item.append(recent, history); return item;
+                item.append(recent, freshBtn, history); return item;
             }, memo?.count);
             if (!characters.length) list.append(element('p', 'tct-muted', '没有匹配角色'));
             ui.position();
@@ -2383,11 +2409,8 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
         let searchTimer = null;
         search.addEventListener('input', () => { cancelLater(searchTimer); searchTimer = later(() => { searchTimer = null; if (search.isConnected) fill(); }, 150); });
         sort.addEventListener('change', () => { cancelLater(searchTimer); saveSortMode(sort.value); fill(); });
-        folderSelect?.addEventListener('change', () => { cancelLater(searchTimer); fill(); });
-        if (folderBar) picker.append(row, folderBar, bar, list);
-        else picker.append(row, bar, list);
-        fill(); render();
-        if (memo) panel.scrollTop = memo.scroll;
+        picker.append(row, bar, list); fill(); render();
+        if (memo?.scroll) panel.scrollTop = memo.scroll;
     }
     async function showHistory(character) {
         pickerOpen = true; panelOpen = true; picker.replaceChildren();

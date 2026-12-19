@@ -29,7 +29,8 @@ export function createTabPanel(host, mode, closePanel) {
     function anchor(selector) { return strip()?.querySelector(selector); }
     function expanded() {
         anchor('.tct-tabs-list')?.setAttribute('aria-expanded', String(!panel.hidden && picker.hidden));
-        anchor('.tct-tabs-add')?.setAttribute('aria-expanded', String(!panel.hidden && !picker.hidden));
+        anchor('.tct-tabs-add')?.setAttribute('aria-expanded', String(!panel.hidden && !picker.hidden && panel.dataset.intent !== 'new'));
+        anchor('.tct-tabs-new')?.setAttribute('aria-expanded', String(!panel.hidden && !picker.hidden && panel.dataset.intent === 'new'));
         anchor('.tct-tabs-mode')?.setAttribute('aria-expanded', String(!modes.hidden));
     }
     function position() {
@@ -53,7 +54,7 @@ export function createTabPanel(host, mode, closePanel) {
         }
         for (const popup of [panel, modes]) {
             if (popup.hidden) continue;
-            const size = Math.min(386, width - 16);
+            const size = Math.min(popup === panel ? 436 : 386, width - 16);
             const left = (topFrame?.left || 0) + (popup === panel && picker.hidden ? box?.left || 0 : (box?.right || width) - size);
             popup.style.width = size + 'px';
             popup.style.left = Math.max(x + 8, Math.min(x + width - size - 8, left)) + 'px';
@@ -68,7 +69,9 @@ export function createTabPanel(host, mode, closePanel) {
         if (!animation) animation = host.requestAnimationFrame(() => { animation = 0; position(); });
     }
     function dismiss(focus = false) {
-        const trigger = !modes.hidden ? '.tct-tabs-mode' : !picker.hidden ? '.tct-tabs-add' : '.tct-tabs-list';
+        const trigger = !modes.hidden
+            ? '.tct-tabs-mode'
+            : (!picker.hidden ? (panel.dataset.intent === 'new' ? '.tct-tabs-new' : '.tct-tabs-add') : '.tct-tabs-list');
         modes.hidden = true;
         if (!panel.hidden) closePanel();
         expanded();
@@ -78,7 +81,7 @@ export function createTabPanel(host, mode, closePanel) {
     function listen(win) {
         const outside = event => {
             if (modes.hidden && panel.hidden) return;
-            if (modes.contains(event.target) || panel.contains(event.target) || event.target?.closest?.('.tct-tabs-mode,.tct-tabs-add,.tct-tabs-list')) return;
+            if (modes.contains(event.target) || panel.contains(event.target) || event.target?.closest?.('.tct-tabs-mode,.tct-tabs-add,.tct-tabs-new,.tct-tabs-list')) return;
             dismiss();
         };
         const escape = event => {

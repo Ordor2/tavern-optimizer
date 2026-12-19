@@ -2,12 +2,16 @@
 import {
     ASPECT_PRESETS,
     QUALITY_TIERS,
+    STORYBOARD_MODES,
+    cleanStoryTextForVisualExtraction,
     ensureVisualSettings,
+    extractFocusTraitAnchor,
     extractSceneImgTags,
     extractVisualTagsWithLLM,
     generateImage,
     getSharedVisualQueue,
     lookupCharacterBooruTags,
+    parseStoryboardShots,
     pickIdentityAppearanceTags,
     regenerationRequest,
     uploadImageToLuker,
@@ -29,16 +33,13 @@ function hashStr(str) {
 }
 
 function computeFallbackHash(rawText) {
-    const norm = String(rawText || '').replace(/\s+/g, ' ').trim();
+    const clean = cleanStoryTextForVisualExtraction(rawText);
+    const norm = String(clean || rawText || '').replace(/\s+/g, ' ').trim();
     return `fb_${hashStr(`${norm.slice(0, 220)}|${norm.length}`)}`;
 }
 
 function shouldAutoFallbackText(rawText) {
-    const visible = String(rawText || '')
-        .replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '')
-        .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
-        .replace(/<(?:scene_img|img_prompt)>[\s\S]*?<\/(?:scene_img|img_prompt)>/gi, '')
-        .trim();
+    const visible = cleanStoryTextForVisualExtraction(rawText);
     return visible.length >= 40;
 }
 
@@ -112,6 +113,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
 
     const pendingStore = (owner.__TCT_PENDING_CHAT_VISUALS__ ||= new Map());
     const autoDispatched = (owner.__TCT_AUTO_VIS_DISPATCHED__ ||= new Map());
+    const committedRecords = (owner.__TCT_COMMITTED_CHAT_VISUALS__ ||= new Map());
     const activeJobs = new Map(); // key -> { key, chatId, avatar, messageId, swipeId, label, controller, startedAt }
     let disposed = false;
     let renderTimer = 0;
@@ -306,7 +308,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         if (snap.fromBackground === true && !msg.is_user) {
             if (snap.autoTagHash) {
                 const msgTags = extractSceneImgTags(msg.mes);
-                if (msgTags.length > 0 && hashStr(msgTags[0]) === snap.autoTagHash) return true;
+                if (msgTags.length > 0 && hashStr(msgTags.join('\n||\n')) === snap.autoTagHash) return true;
             }
             if (String(msg.mes || '').trim().length > 0) return true;
         }
@@ -455,6 +457,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         { id: 'xl', label: '特大', w: 680, h: 860 },
     ];
     let stageEl = null;
+    let stageTitleEl = null;
     let stageBody = null;
     let stageImg = null;
     let stageItem = null;
@@ -509,6 +512,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         title.className = 'tct-vis-stage-title';
         title.textContent = '🖼️ 场景画框';
         title.title = '按住此处拖拽移动画框；拖拽四角/四边可自由缩放';
+        stageTitleEl = title;
 
         const tools = doc.createElement('div');
         tools.className = 'tct-vis-stage-tools';
@@ -736,6 +740,11 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         stage.dataset.collapsed = String(stageCollapsed);
         stageImg.src = latest.path;
         stageItem = latest;
+        if (stageTitleEl) {
+            stageTitleEl.textContent = latest.shotTotal > 1
+                ? `🖼️ 场景画框 · 分镜 ${String(latest.shotIndex || 1).padStart(2, '0')}/${String(latest.shotTotal).padStart(2, '0')}`
+                : '🖼️ 场景画框';
+        }
         refreshRegenerateButtons();
         stageCaption.textContent = latest.scenePrompt || latest.prompt || '';
         applyStageGeometry();
@@ -851,7 +860,11 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         refreshRegenerateButtons();
         const item = lightboxState.item;
         lightboxImg.src = item.path;
+        const shotLabel = item.shotTotal > 1
+            ? `分镜 ${item.shotIndex || 1}/${item.shotTotal}${item.shotTitle ? `「${item.shotTitle}」` : ''}`
+            : (item.shotTitle ? `「${item.shotTitle}」` : '');
         lightboxMeta.textContent = [
+            shotLabel,
             item.model || '',
             item.width && item.height ? `${item.width}×${item.height}` : '',
             item.seed !== undefined ? `Seed ${item.seed}` : '',
@@ -875,15 +888,84 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         lightboxState = null;
     }
 
-    /* ---------- Attach / Persist Helper ---------- */
-    async function attachVisualToSnapshot(snap, record, { setActive = true } = {}) {
+    /* ---------- Attach / Persist Helper & Anti-Overwrite Guard ---------- */
+    function isSameVisualRecord(a, b) {
+        if (!a || !b) return false;
+        if (a.id && b.id && a.id === b.id) return true;
+        if (a.path && b.path && a.path === b.path) return true;
+        return false;
+    }
+
+    function sortStoryboardGroupItems(items) {
+        if (!Array.isArray(items) || items.length < 2) return items;
+        const out = [...items];
+        // Keep group blocks contiguous while ensuring shots inside the same storyboardGroupId stay ordered by shotIndex (unless newer versions exist)
+        const groupIndices = new Map();
+        for (let i = 0; i < out.length; i += 1) {
+            const gid = out[i]?.storyboardGroupId;
+            if (!gid) continue;
+            if (!groupIndices.has(gid)) groupIndices.set(gid, []);
+            groupIndices.get(gid).push(i);
+        }
+        for (const indices of groupIndices.values()) {
+            if (indices.length < 2) continue;
+            const subset = indices.map(idx => out[idx]);
+            subset.sort((a, b) => (Number(a.shotIndex) || 0) - (Number(b.shotIndex) || 0) || (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
+            for (let k = 0; k < indices.length; k += 1) {
+                out[indices[k]] = subset[k];
+            }
+        }
+        return out;
+    }
+
+    function rememberCommittedRecord(key, record) {
+        if (!key || !record?.path) return;
+        if (committedRecords.size >= 120 && !committedRecords.has(key)) {
+            const oldestKey = committedRecords.keys().next().value;
+            if (oldestKey !== undefined) committedRecords.delete(oldestKey);
+        }
+        const list = committedRecords.get(key) || [];
+        if (!list.some(it => isSameVisualRecord(it, record))) {
+            list.push(record);
+            committedRecords.set(key, list);
+        }
+    }
+
+    function forgetCommittedRecords(key, predicate) {
+        const list = committedRecords.get(key);
+        if (!Array.isArray(list) || list.length === 0) return;
+        const next = list.filter(it => !predicate(it));
+        if (next.length === 0) committedRecords.delete(key);
+        else committedRecords.set(key, next);
+    }
+
+    function mergeMissingCommittedItems(existingItems, key) {
+        const base = Array.isArray(existingItems) ? [...existingItems] : [];
+        const cached = committedRecords.get(key);
+        if (!Array.isArray(cached) || cached.length === 0) return { items: base, healed: false };
+        let healed = false;
+        for (const rec of cached) {
+            if (!rec?.path) continue;
+            if (!base.some(it => isSameVisualRecord(it, rec))) {
+                base.push(rec);
+                healed = true;
+            }
+        }
+        return {
+            items: healed ? sortStoryboardGroupItems(base) : base,
+            healed,
+        };
+    }
+
+    async function attachVisualToSnapshot(snap, record, { setActive = true, preferGridView = false } = {}) {
         const key = jobKey(snap.avatar, snap.chatId, snap.messageId, snap.swipeId);
+        rememberCommittedRecord(key, record);
         if (!matchesSnapshot(snap)) {
             const list = pendingStore.get(key) || [];
-            if (!list.some(entry => entry.record?.id === record.id || (record.autoTagHash && entry.record?.autoTagHash === record.autoTagHash))) {
-                list.push({ record, setActive });
+            if (!list.some(entry => entry.record?.id === record.id || (record.autoTagHash && record.shotIndex === entry.record?.shotIndex && entry.record?.autoTagHash === record.autoTagHash))) {
+                list.push({ record, setActive, preferGridView });
                 pendingStore.set(key, list);
-                if (snap.fromBackground) {
+                if (snap.fromBackground && (!record.shotTotal || record.shotIndex === record.shotTotal)) {
                     say(`🎨 后台对话「${snap.charName || '角色'}」第 ${snap.messageId} 楼配图已就绪`);
                 }
             }
@@ -892,21 +974,24 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         const ctx = getCtx(win);
         const msg = ctx.chat[snap.messageId];
         const prev = getMessageVisualStore(msg) || { items: [], activeIndex: 0 };
-        const existingItems = Array.isArray(prev.items) ? prev.items : [];
-        if (existingItems.some(item => item.id === record.id || (record.autoTagHash && item.autoTagHash === record.autoTagHash))) {
+        const { items: baseItems, healed } = mergeMissingCommittedItems(prev.items, key);
+        const alreadyPresent = baseItems.some(item => isSameVisualRecord(item, record) || (record.autoTagHash && record.shotIndex === item.shotIndex && item.autoTagHash === record.autoTagHash));
+        if (alreadyPresent && !healed) {
             return true;
         }
-        const items = [...existingItems, record];
+        const items = sortStoryboardGroupItems(alreadyPresent ? baseItems : [...baseItems, record]);
+        const recordIdx = items.findIndex(it => isSameVisualRecord(it, record));
         const nextStore = {
             ...prev,
             items,
-            activeIndex: setActive ? items.length - 1 : Math.min(items.length - 1, prev.activeIndex ?? 0),
+            activeIndex: setActive ? (recordIdx >= 0 ? recordIdx : items.length - 1) : Math.min(items.length - 1, prev.activeIndex ?? 0),
             collapsed: false,
+            ...(preferGridView ? { viewMode: getVisual().storyboardLayout === 'single' ? 'single' : 'grid' } : {}),
         };
         delete nextStore.dismissedAutoHash;
         writeMessageVisualStore(msg, nextStore);
         await ctx.saveChat?.().catch(() => {});
-        if (getVisual().autoSetBg && record.path) {
+        if (getVisual().autoSetBg && record.path && (!record.shotIndex || record.shotIndex === 1)) {
             applyChatBackground(record.path);
         }
         scheduleRender();
@@ -926,17 +1011,27 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             const msg = ctx.chat[msgId];
             if (!msg || (Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0) !== Number(kSwipeId)) continue;
             const prev = getMessageVisualStore(msg) || { items: [], activeIndex: 0 };
-            const items = [...(Array.isArray(prev.items) ? prev.items : [])];
+            const { items } = mergeMissingCommittedItems(prev.items, key);
             let activeIndex = prev.activeIndex ?? 0;
+            let forceGrid = false;
             for (const entry of list) {
                 const rec = entry?.record;
                 if (!rec) continue;
-                const dup = items.some(item => item.id === rec.id || (rec.autoTagHash && item.autoTagHash === rec.autoTagHash));
+                rememberCommittedRecord(key, rec);
+                const dup = items.some(item => isSameVisualRecord(item, rec) || (rec.autoTagHash && rec.shotIndex === item.shotIndex && item.autoTagHash === rec.autoTagHash));
                 if (dup) continue;
                 items.push(rec);
                 if (entry.setActive) activeIndex = items.length - 1;
+                if (entry.preferGridView) forceGrid = true;
             }
-            writeMessageVisualStore(msg, { ...prev, items, activeIndex, collapsed: false });
+            const sortedItems = sortStoryboardGroupItems(items);
+            writeMessageVisualStore(msg, {
+                ...prev,
+                items: sortedItems,
+                activeIndex: Math.min(sortedItems.length - 1, Math.max(0, activeIndex)),
+                collapsed: false,
+                ...(forceGrid ? { viewMode: getVisual().storyboardLayout === 'single' ? 'single' : 'grid' } : {}),
+            });
             pendingStore.delete(key);
             dirty = true;
         }
@@ -946,46 +1041,82 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         }
     }
 
-    /* ---------- Generation Runner ---------- */
-    async function buildSceneRequest(snap, job, v, { sceneTags, aspect, qualityTier, seed }) {
+    /* ---------- Generation Runner (Single & Multi-Shot Storyboard) ---------- */
+    function stripLowerBodyOutfitForFaceCloseUp(outfitTags, shotTags) {
+        if (!outfitTags) return '';
+        const normShot = String(shotTags || '').replace(/_/g, ' ').toLowerCase();
+        const isFaceCloseUp = /\b(?:close-up|face focus|portrait)\b/.test(normShot)
+            && !/\b(?:full body|cowboy shot|sitting on lap|bare legs|barefoot|skirt|pants)\b/.test(normShot);
+        if (!isFaceCloseUp) return outfitTags;
+        return String(outfitTags)
+            .split(/[\n,]+/)
+            .map(s => s.trim())
+            .filter(s => s && !/\b(?:boots?|shoes?|heels?|socks?|thighhighs?|pantyhose|stockings?|skirt|pants|tight pants|leg wraps|greaves)\b/i.test(s.replace(/_/g, ' ')))
+            .join(', ');
+    }
+
+    async function buildStoryboardPlan(snap, job, v, {
+        sceneTags,
+        aspect,
+        qualityTier,
+        seed,
+        storyboardModeOverride = '',
+        maxShotsOverride = null,
+    }) {
         const charAnchor = snap.avatar ? v.characterVisuals?.[snap.avatar] : null;
         const ctxCharDesc = String(snap.ctx?.characters?.[snap.ctx.characterId]?.description || '').trim();
         let effectiveAnchorTags = charAnchor?.appearanceTags || '';
-        let autoBooruAnchor = '';
-        let autoCharTag = '';
-        if (!effectiveAnchorTags && snap.charName) {
+        let mainCharPromptTag = '';
+
+        if (effectiveAnchorTags) {
+            const m = /\b([a-z0-9_.'\-]+(?:_|\s+)\\?\([a-z0-9_.'\-\s]+\\?\))/i.exec(effectiveAnchorTags);
+            if (m) mainCharPromptTag = m[1].replace(/\\+([()])/g, '$1').replace(/\s+/g, '_').toLowerCase();
+        } else if (snap.charName) {
             const booru = await lookupCharacterBooruTags(win, {
                 characterName: snap.charName,
                 description: ctxCharDesc,
                 signal: job.controller.signal,
             }).catch(() => null);
             if (booru?.matched) {
-                autoCharTag = String(booru.characterPromptTag || '').toLowerCase();
-                autoBooruAnchor = [
+                mainCharPromptTag = String(booru.characterPromptTag || '').toLowerCase();
+                effectiveAnchorTags = [
                     booru.characterPromptTag,
                     booru.seriesPromptTag,
                     ...pickIdentityAppearanceTags(booru.signatureTags),
                 ].filter(Boolean).join(', ');
-                effectiveAnchorTags = autoBooruAnchor;
             }
         }
 
+        const effSbMode = STORYBOARD_MODES[storyboardModeOverride]
+            ? storyboardModeOverride
+            : (STORYBOARD_MODES[v.storyboardMode] ? v.storyboardMode : 'auto');
+        const configuredMax = Math.max(1, Math.min(4, Number(maxShotsOverride ?? v.storyboardMaxShots) || 3));
+        const defaultAspect = aspect || charAnchor?.preferredAspect || v.aspect;
+        const chosenTier = qualityTier || v.qualityTier;
+
         const rawText = snap.rawText ?? snap.msg?.mes ?? '';
-        let finalScene = String(sceneTags || '').trim();
-        if (!finalScene && rawText) {
+        let rawSceneSource = Array.isArray(sceneTags)
+            ? sceneTags.filter(Boolean)
+            : (String(sceneTags || '').trim() ? [String(sceneTags).trim()] : []);
+
+        if (rawSceneSource.length === 0 && rawText) {
             const extracted = extractSceneImgTags(rawText);
-            if (extracted.length > 0) finalScene = extracted[0];
+            if (extracted.length > 0) rawSceneSource = extracted;
         }
-        if (!finalScene && rawText.trim()) {
+
+        const explicitMultiInInput = rawSceneSource.some(b => b.includes('||') || /\n\s*(?:\[|(?:shot|panel|镜头|分镜)\s*\d+)/i.test(b)) || rawSceneSource.length > 1;
+
+        if (rawSceneSource.length === 0 && rawText.trim()) {
             job.stage = 'extracting';
             scheduleRender();
             const recent = snap.ctx && Array.isArray(snap.ctx.chat)
                 ? snap.ctx.chat
                     .slice(Math.max(0, snap.messageId - 4), snap.messageId)
-                    .map(m => `${m.name || (m.is_user ? 'User' : 'Char')}: ${String(m.mes || '').slice(0, 320)}`)
+                    .map(m => `${m.name || (m.is_user ? 'User' : 'Char')}: ${cleanStoryTextForVisualExtraction(m.mes).slice(0, 360)}`)
+                    .filter(line => !/:\s*$/.test(line))
                     .join('\n')
                 : '';
-            finalScene = await extractVisualTagsWithLLM(win, {
+            const llmScene = await extractVisualTagsWithLLM(win, {
                 mode: 'scene',
                 characterName: snap.charName,
                 messageText: rawText,
@@ -993,34 +1124,86 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
                 anchorTags: effectiveAnchorTags,
                 characterAppearanceHint: charAnchor?.appearanceTags ? '' : ctxCharDesc.slice(0, 500),
                 useAnima: v.backend === 'comfy' && v.comfyPipeline === 'jiuguan_v1_anima',
+                storyboardMode: effSbMode,
+                maxShots: effSbMode === 'single' ? 1 : configuredMax,
                 signal: job.controller.signal,
             });
+            if (llmScene) rawSceneSource = [llmScene];
             job.stage = 'generating';
             scheduleRender();
         }
-        if (!finalScene) return;
+        if (rawSceneSource.length === 0) return [];
 
-        if (!charAnchor?.appearanceTags && autoCharTag) {
-            const explicitBooruChars = [...finalScene.matchAll(/\b([a-z0-9_.'\-]+_\([a-z0-9_.'\-]+\))/gi)].map(m => m[1].toLowerCase());
-            if (explicitBooruChars.length > 0 && !explicitBooruChars.includes(autoCharTag)) {
-                effectiveAnchorTags = '';
-            }
-        }
+        const parseLimit = explicitMultiInInput
+            ? Math.max(configuredMax, 4)
+            : (effSbMode === 'single' ? 1 : configuredMax);
 
-        const chosenAspect = aspect || charAnchor?.preferredAspect || v.aspect;
-        const chosenTier = qualityTier || v.qualityTier;
-        return {
+        const parsedShots = parseStoryboardShots(rawSceneSource, {
+            defaultAspect,
+            maxShots: parseLimit,
             anchorTags: effectiveAnchorTags,
-            outfitTags: charAnchor?.outfitTags || '',
-            sceneTags: finalScene,
-            extraNegative: charAnchor?.extraNegative || '',
-            stylePreset: charAnchor?.stylePreset || v.stylePreset,
-            model: charAnchor?.modelOverride || v.model,
-            loras: charAnchor?.loras || [],
-            aspect: chosenAspect,
-            qualityTier: chosenTier,
-            seed,
-        };
+            mainCharPromptTag,
+        });
+        if (parsedShots.length === 0) return [];
+
+        const groupId = parsedShots.length > 1 ? makeId('sb') : undefined;
+        const rawJoinedSource = rawSceneSource.join('\n||\n');
+
+        return parsedShots.map((shot, idx) => {
+            let shotAnchor = effectiveAnchorTags;
+            let shotOutfit = charAnchor?.outfitTags || '';
+            let shotLoras = charAnchor?.loras || [];
+
+            if (shot.role === 'cutaway') {
+                shotAnchor = '';
+                shotOutfit = '';
+                shotLoras = [];
+            } else if (shot.role === 'focus') {
+                shotAnchor = extractFocusTraitAnchor(effectiveAnchorTags, shot.tags);
+                shotOutfit = '';
+                shotLoras = [];
+            } else {
+                if (!charAnchor?.appearanceTags && mainCharPromptTag) {
+                    const explicitChars = [...shot.tags.matchAll(/\b([a-z0-9_.'\-]+_\([a-z0-9_.'\-]+\))/gi)].map(m => m[1].toLowerCase());
+                    if (explicitChars.length > 0 && !explicitChars.includes(mainCharPromptTag)) {
+                        shotAnchor = '';
+                        shotOutfit = '';
+                        shotLoras = [];
+                    }
+                }
+                shotOutfit = stripLowerBodyOutfitForFaceCloseUp(shotOutfit, shot.tags);
+            }
+
+            const chosenShotAspect = (parsedShots.length === 1 && aspect) ? aspect : (shot.aspect || defaultAspect);
+            const shotSeed = Number.isInteger(Number(seed)) && Number(seed) >= 0 ? Number(seed) + idx : -1;
+            const headerTag = parsedShots.length > 1 || shot.title || shot.role !== 'anchor'
+                ? `[${[shot.title || `分镜${shot.index}`, chosenShotAspect, shot.role].join(' | ')}] ${shot.tags}`
+                : shot.tags;
+
+            return {
+                request: {
+                    anchorTags: shotAnchor,
+                    outfitTags: shotOutfit,
+                    sceneTags: shot.tags,
+                    extraNegative: shot.role === 'cutaway' ? '' : (charAnchor?.extraNegative || ''),
+                    stylePreset: charAnchor?.stylePreset || v.stylePreset,
+                    model: charAnchor?.modelOverride || v.model,
+                    loras: shotLoras,
+                    aspect: chosenShotAspect,
+                    qualityTier: chosenTier,
+                    seed: shotSeed,
+                },
+                shotMeta: {
+                    storyboardGroupId: groupId,
+                    shotIndex: shot.index,
+                    shotTotal: parsedShots.length,
+                    shotTitle: shot.title || '',
+                    shotRole: shot.role || 'anchor',
+                    formattedShotPrompt: headerTag,
+                    storyboardScript: parsedShots.length > 1 ? rawJoinedSource : '',
+                },
+            };
+        });
     }
 
     async function runSnapshotGeneration(snap, {
@@ -1029,6 +1212,9 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         aspect = null,
         qualityTier = null,
         seed = -1,
+        storyboardModeOverride = '',
+        maxShotsOverride = null,
+        replaceShotMeta = null,
         autoTagHash = '',
         isAutoFallback = false,
         silentError = false,
@@ -1047,6 +1233,9 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             ...snap,
             backend: original?.backend || v.backend,
             stage: 'generating',
+            shotCurrent: 0,
+            shotTotal: 1,
+            shotTitle: '',
             controller: ctrl,
             startedAt: Date.now(),
         };
@@ -1055,54 +1244,107 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         scheduleRender();
 
         try {
-            const request = original?.prompt?.trim()
-                ? regenerationRequest(original)
-                : await buildSceneRequest(snap, job, v, { sceneTags, aspect, qualityTier, seed });
-            if (!request) {
+            const plan = original?.prompt?.trim()
+                ? [{
+                    request: regenerationRequest(original),
+                    shotMeta: {
+                        storyboardGroupId: original.storyboardGroupId,
+                        shotIndex: original.shotIndex,
+                        shotTotal: original.shotTotal,
+                        shotTitle: original.shotTitle || '',
+                        shotRole: original.shotRole || 'anchor',
+                        formattedShotPrompt: original.scenePrompt || '',
+                        storyboardScript: original.storyboardScript || '',
+                    },
+                }]
+                : await buildStoryboardPlan(snap, job, v, {
+                    sceneTags,
+                    aspect,
+                    qualityTier,
+                    seed,
+                    storyboardModeOverride,
+                    maxShotsOverride,
+                });
+
+            if (!plan || plan.length === 0) {
                 if (original) say('缺少原图提示词，请先填写画面词');
                 return;
             }
-            const result = await generateImage(win, v, request, {
-                owner,
-                signal: ctrl.signal,
-                label: `${snap.charName || '对话'} #${snap.messageId} 配图`,
-            });
 
-            ctrl.signal.throwIfAborted();
-            const savedPath = await uploadImageToLuker(win, {
-                base64: result.base64,
-                format: result.format || 'png',
-                chName: snap.charName || 'AI_Studio',
-                filename: `scene_${Date.now()}`,
-            });
-
-            ctrl.signal.throwIfAborted();
-            const record = {
-                id: makeId('vis'),
-                path: savedPath,
-                scenePrompt: result.scenePrompt,
-                prompt: result.prompt,
-                negativePrompt: result.negativePrompt,
-                backend: result.backend,
-                comfyPipeline: result.comfyPipeline,
-                loras: result.loras,
-                model: result.model,
-                seed: result.seed,
-                width: result.width,
-                height: result.height,
-                aspect: result.aspect,
-                qualityTier: result.qualityTier,
-                autoTagHash: autoTagHash || undefined,
-                elapsedMs: result.elapsedMs,
-                createdAt: Date.now(),
-            };
-
-            const attached = await attachVisualToSnapshot(snap, record, { setActive: true });
-            if (original && attached && lightboxState && matchesSnapshot(snap)) {
-                // If the user has moved on, add the result without jumping back.
-                refreshLightboxList(lightboxState.item === original ? record : lightboxState.item);
+            if (replaceShotMeta && plan.length === 1) {
+                plan[0].shotMeta = {
+                    ...plan[0].shotMeta,
+                    storyboardGroupId: replaceShotMeta.storyboardGroupId,
+                    shotIndex: replaceShotMeta.shotIndex,
+                    shotTotal: replaceShotMeta.shotTotal,
+                    shotTitle: plan[0].shotMeta.shotTitle || replaceShotMeta.shotTitle || '',
+                    storyboardScript: replaceShotMeta.storyboardScript || '',
+                };
             }
-            if (result.warnings?.length) say(result.warnings[0]);
+
+            job.shotTotal = plan.length;
+            const isMultiStoryboard = plan.length > 1 || Boolean(plan[0]?.shotMeta?.storyboardGroupId);
+
+            for (let i = 0; i < plan.length; i += 1) {
+                ctrl.signal.throwIfAborted();
+                const { request, shotMeta } = plan[i];
+                job.shotCurrent = i + 1;
+                job.shotTitle = shotMeta.shotTitle || (plan.length > 1 ? `镜头 ${i + 1}` : '');
+                scheduleRender();
+
+                const labelSuffix = plan.length > 1
+                    ? ` 分镜 ${i + 1}/${plan.length}${shotMeta.shotTitle ? `·${shotMeta.shotTitle}` : ''}`
+                    : '';
+                const result = await generateImage(win, v, request, {
+                    owner,
+                    signal: ctrl.signal,
+                    label: `${snap.charName || '对话'} #${snap.messageId}${labelSuffix}`,
+                });
+
+                ctrl.signal.throwIfAborted();
+                const savedPath = await uploadImageToLuker(win, {
+                    base64: result.base64,
+                    format: result.format || 'png',
+                    chName: snap.charName || 'AI_Studio',
+                    filename: `scene_${Date.now()}_${i + 1}`,
+                });
+
+                ctrl.signal.throwIfAborted();
+                const record = {
+                    id: makeId('vis'),
+                    path: savedPath,
+                    scenePrompt: shotMeta.formattedShotPrompt || result.scenePrompt,
+                    prompt: result.prompt,
+                    negativePrompt: result.negativePrompt,
+                    backend: result.backend,
+                    comfyPipeline: result.comfyPipeline,
+                    loras: result.loras,
+                    model: result.model,
+                    seed: result.seed,
+                    width: result.width,
+                    height: result.height,
+                    aspect: result.aspect,
+                    qualityTier: result.qualityTier,
+                    storyboardGroupId: shotMeta.storyboardGroupId,
+                    shotIndex: shotMeta.shotIndex,
+                    shotTotal: shotMeta.shotTotal,
+                    shotTitle: shotMeta.shotTitle || undefined,
+                    shotRole: shotMeta.shotRole || undefined,
+                    storyboardScript: shotMeta.storyboardScript || undefined,
+                    autoTagHash: autoTagHash || undefined,
+                    elapsedMs: result.elapsedMs,
+                    createdAt: Date.now(),
+                };
+
+                const attached = await attachVisualToSnapshot(snap, record, {
+                    setActive: true,
+                    preferGridView: isMultiStoryboard,
+                });
+                if (original && attached && lightboxState && matchesSnapshot(snap)) {
+                    refreshLightboxList(lightboxState.item === original ? record : lightboxState.item);
+                }
+                if (result.warnings?.length && i === 0) say(result.warnings[0]);
+            }
         } catch (err) {
             if (autoTagHash && autoDispatched.get(key) === autoTagHash) {
                 autoDispatched.delete(key);
@@ -1134,7 +1376,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         }
     }
 
-    function openPromptPopover(anchorEl, messageId, initialPrompt = '', initialAspect = null) {
+    function openPromptPopover(anchorEl, messageId, initialPrompt = '', initialAspect = null, popOpts = {}) {
         closePopover();
         const snap = currentSnapshot(messageId);
         if (!snap) return;
@@ -1142,6 +1384,10 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         const charAnchor = snap.avatar ? v.characterVisuals?.[snap.avatar] : null;
         let chosenAspect = initialAspect || charAnchor?.preferredAspect || v.aspect;
         let chosenTier = v.qualityTier;
+        const replaceShotMeta = popOpts?.replaceShotMeta || null;
+        let chosenSbPreset = replaceShotMeta
+            ? 'single'
+            : (popOpts?.storyboardPreset || (v.storyboardMode === 'single' ? 'single' : v.storyboardMode === 'multi' ? `multi_${v.storyboardMaxShots || 3}` : 'auto'));
 
         const pop = doc.createElement('div');
         pop.className = 'tct-vis-popover';
@@ -1150,7 +1396,9 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         const head = doc.createElement('div');
         head.className = 'tct-vis-pop-head';
         const title = doc.createElement('strong');
-        title.textContent = `🎨 第 ${messageId} 楼场景配图`;
+        title.textContent = replaceShotMeta
+            ? `🎨 修改分镜 #${replaceShotMeta.shotIndex}${replaceShotMeta.shotTitle ? ` · ${replaceShotMeta.shotTitle}` : ''}`
+            : `🎬 第 ${messageId} 楼场景与分镜配图`;
         const closeBtn = doc.createElement('button');
         closeBtn.type = 'button';
         closeBtn.className = 'tct-vis-mini-btn';
@@ -1161,7 +1409,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         const anchorBadge = doc.createElement('div');
         anchorBadge.className = 'tct-vis-pop-anchor';
         if (charAnchor?.appearanceTags) {
-            anchorBadge.textContent = `📌 已绑定角色锚点 (${charAnchor.loras?.length || 0} LoRA)`;
+            anchorBadge.textContent = `📌 已绑定角色锚点 (${charAnchor.loras?.length || 0} LoRA · 切镜/特写自动隔离)`;
         } else {
             anchorBadge.textContent = '尚未绑定角色锚点 · ';
             const link = doc.createElement('button');
@@ -1175,11 +1423,36 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             anchorBadge.append(link);
         }
 
+        const extractedMsgTags = extractSceneImgTags(snap.msg.mes);
         const textarea = doc.createElement('textarea');
         textarea.className = 'tct-vis-pop-textarea';
-        textarea.rows = 3;
-        textarea.placeholder = '输入英文场景 Tag（留空点“生成”将自动用当前 LLM 提炼本楼画面）…';
-        textarea.value = initialPrompt || extractSceneImgTags(snap.msg.mes)[0] || '';
+        textarea.rows = 4;
+        textarea.placeholder = '输入场景词；多分镜用 || 分隔，如：\n[窗边俯视 | portrait | anchor] 1girl, looking_out_window...\n||\n[街巷打斗 | landscape | cutaway] 3boys, children, fighting, street...\n（留空点“生成”将按下方分镜档位自动导演拆解）';
+        textarea.value = initialPrompt || extractedMsgTags.join('\n||\n') || '';
+
+        const sbRow = doc.createElement('div');
+        sbRow.className = 'tct-vis-chip-row';
+        const sbChoices = replaceShotMeta
+            ? [{ id: 'single', label: '当前单镜重绘', title: '仅更新这一格分镜画面' }]
+            : [
+                { id: 'auto', label: '🎬 智能分镜', title: '简单对话出单图；亲密多动作或跨空间切镜自动出 2~3 镜' },
+                { id: 'single', label: '▢ 单张精绘', title: '仅生成 1 张主画面' },
+                { id: 'multi_2', label: '⊞ 双镜分镜', title: '拆解为 2 张互补角度或主镜+切镜分镜' },
+                { id: 'multi_3', label: '⊟ 三镜演出', title: '拆解为 3 张多角度/神态/局部细节电影分镜' },
+            ];
+        for (const item of sbChoices) {
+            const b = doc.createElement('button');
+            b.type = 'button';
+            b.className = 'tct-vis-chip';
+            b.dataset.active = String(chosenSbPreset === item.id);
+            b.textContent = item.label;
+            b.title = item.title;
+            b.addEventListener('click', () => {
+                chosenSbPreset = item.id;
+                for (const sib of sbRow.children) sib.dataset.active = String(sib === b);
+            });
+            sbRow.append(b);
+        }
 
         const aspectRow = doc.createElement('div');
         aspectRow.className = 'tct-vis-chip-row';
@@ -1213,19 +1486,26 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             tierRow.append(b);
         }
 
+        const resolveSbArgs = presetId => {
+            if (presetId === 'single') return { mode: 'single', maxShots: 1 };
+            if (presetId === 'multi_2') return { mode: 'multi', maxShots: 2 };
+            if (presetId === 'multi_3') return { mode: 'multi', maxShots: 3 };
+            return { mode: 'auto', maxShots: v.storyboardMaxShots || 3 };
+        };
+
         const foot = doc.createElement('div');
         foot.className = 'tct-vis-pop-foot';
-        const extractBtn = doc.createElement('button');
-        extractBtn.type = 'button';
-        extractBtn.className = 'tct-vis-mini-btn';
-        extractBtn.textContent = '✨ AI 提炼画面词';
-        extractBtn.addEventListener('click', async () => {
-            extractBtn.disabled = true;
-            extractBtn.textContent = '提炼中…';
+        const leftBtns = doc.createElement('div');
+        leftBtns.className = 'tct-vis-card-btns';
+
+        const runExtract = async (btnEl, forceMode, forceMax, origText) => {
+            btnEl.disabled = true;
+            btnEl.textContent = '导演提炼中…';
             try {
                 const recent = snap.ctx.chat
                     .slice(Math.max(0, messageId - 4), messageId)
-                    .map(m => `${m.name || (m.is_user ? 'User' : 'Char')}: ${String(m.mes || '').slice(0, 320)}`)
+                    .map(m => `${m.name || (m.is_user ? 'User' : 'Char')}: ${cleanStoryTextForVisualExtraction(m.mes).slice(0, 360)}`)
+                    .filter(line => !/:\s*$/.test(line))
                     .join('\n');
                 const tags = await extractVisualTagsWithLLM(win, {
                     mode: 'scene',
@@ -1235,15 +1515,39 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
                     anchorTags: charAnchor?.appearanceTags || '',
                     characterAppearanceHint: charAnchor?.appearanceTags ? '' : String(snap.ctx?.characters?.[snap.ctx.characterId]?.description || '').slice(0, 500),
                     useAnima: v.backend === 'comfy' && v.comfyPipeline === 'jiuguan_v1_anima',
+                    storyboardMode: forceMode,
+                    maxShots: forceMax,
                 });
                 textarea.value = tags;
             } catch (err) {
                 say(`提炼失败：${err?.message || err}`);
             } finally {
-                extractBtn.disabled = false;
-                extractBtn.textContent = '✨ AI 提炼画面词';
+                btnEl.disabled = false;
+                btnEl.textContent = origText;
             }
-        });
+        };
+
+        const extractSingleBtn = doc.createElement('button');
+        extractSingleBtn.type = 'button';
+        extractSingleBtn.className = 'tct-vis-mini-btn';
+        extractSingleBtn.textContent = '✨ 提炼单图';
+        extractSingleBtn.addEventListener('click', () => { void runExtract(extractSingleBtn, 'single', 1, '✨ 提炼单图'); });
+        leftBtns.append(extractSingleBtn);
+
+        if (!replaceShotMeta) {
+            const extractSbBtn = doc.createElement('button');
+            extractSbBtn.type = 'button';
+            extractSbBtn.className = 'tct-vis-mini-btn';
+            extractSbBtn.textContent = '🎬 AI拆解分镜';
+            extractSbBtn.title = '自动把本楼剧情拆解为 2~3 个多角度动作或主镜+切镜分镜脚本';
+            extractSbBtn.addEventListener('click', () => {
+                const targetMax = chosenSbPreset === 'multi_2' ? 2 : 3;
+                chosenSbPreset = targetMax === 2 ? 'multi_2' : 'multi_3';
+                for (const sib of sbRow.children) sib.dataset.active = String(sib.textContent.includes(targetMax === 2 ? '双镜' : '三镜'));
+                void runExtract(extractSbBtn, 'multi', targetMax, '🎬 AI拆解分镜');
+            });
+            leftBtns.append(extractSbBtn);
+        }
 
         const goBtn = doc.createElement('button');
         goBtn.type = 'button';
@@ -1251,23 +1555,27 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         goBtn.textContent = '🎨 立即生成';
         goBtn.addEventListener('click', () => {
             const promptVal = textarea.value.trim();
+            const sbArgs = resolveSbArgs(chosenSbPreset);
             closePopover();
             void runMessageGeneration(messageId, {
                 sceneTags: promptVal,
                 aspect: chosenAspect,
                 qualityTier: chosenTier,
+                storyboardModeOverride: sbArgs.mode,
+                maxShotsOverride: sbArgs.maxShots,
+                replaceShotMeta,
             });
         });
 
-        foot.append(extractBtn, goBtn);
-        pop.append(head, anchorBadge, textarea, aspectRow, tierRow, foot);
+        foot.append(leftBtns, goBtn);
+        pop.append(head, anchorBadge, sbRow, textarea, aspectRow, tierRow, foot);
         doc.body.append(pop);
 
         const rect = anchorEl?.getBoundingClientRect?.() || { left: 40, bottom: 120, top: 80 };
-        const w = Math.min(390, win.innerWidth - 24);
+        const w = Math.min(440, win.innerWidth - 24);
         pop.style.width = `${w}px`;
         const left = Math.max(12, Math.min(rect.left, win.innerWidth - w - 12));
-        const top = Math.max(12, Math.min(rect.bottom + 6, win.innerHeight - 330));
+        const top = Math.max(12, Math.min(rect.bottom + 6, win.innerHeight - 380));
         pop.style.left = `${left}px`;
         pop.style.top = `${top}px`;
 
@@ -1275,7 +1583,40 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         textarea.focus();
     }
 
-    /* ---------- Inline DOM Rendering ---------- */
+    /* ---------- Storyboard Group Resolver & Inline DOM Rendering ---------- */
+    function resolveActiveStoryboardShots(items, activeIdx) {
+        if (!Array.isArray(items) || items.length < 2) return null;
+        const current = items[activeIdx] || items[items.length - 1];
+        const gid = current?.storyboardGroupId;
+        if (gid) {
+            const groupAll = items.filter(it => it?.storyboardGroupId === gid && it?.path);
+            if (groupAll.length >= 2) {
+                const byShot = new Map();
+                for (const it of groupAll) {
+                    const sIdx = Number.isInteger(it.shotIndex) ? it.shotIndex : (byShot.size + 1);
+                    const prevEntry = byShot.get(sIdx);
+                    byShot.set(sIdx, {
+                        item: it,
+                        versions: (prevEntry?.versions || 0) + 1,
+                    });
+                }
+                const ordered = [...byShot.entries()]
+                    .sort((a, b) => a[0] - b[0])
+                    .map(([, v]) => v);
+                if (ordered.length >= 2) {
+                    return { groupId: gid, shots: ordered };
+                }
+            }
+        }
+        return null;
+    }
+
+    function roleBadgeSuffix(role) {
+        if (role === 'cutaway') return ' · 切镜';
+        if (role === 'focus') return ' · 特写';
+        return '';
+    }
+
     function buildVisualBlock(messageEl, messageId, msg, store, activeJob) {
         const v = getVisual();
         const block = doc.createElement('div');
@@ -1290,9 +1631,12 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             const txt = doc.createElement('span');
             const sec = Math.max(1, Math.round((Date.now() - activeJob.startedAt) / 1000));
             const q = getSharedVisualQueue(owner).getStatus();
+            const shotProgressText = activeJob.shotTotal > 1
+                ? `分镜 ${Math.max(1, activeJob.shotCurrent)}/${activeJob.shotTotal}${activeJob.shotTitle ? `「${activeJob.shotTitle}」` : ''}`
+                : '高画质插画';
             txt.textContent = activeJob.stage === 'extracting'
-                ? `正在自动提炼本楼画面词 (${sec}s)…`
-                : `正在用 ${activeJob.backend === 'comfy' ? 'ComfyUI' : 'Forge Neo'} 绘制高画质插画 (${sec}s${q.pending ? ` · 队列 ${q.pending}` : ''})…`;
+                ? `正在自动导演与拆解本楼分镜画面词 (${sec}s)…`
+                : `正在用 ${activeJob.backend === 'comfy' ? 'ComfyUI' : 'Forge Neo'} 绘制${shotProgressText} (${sec}s${q.pending ? ` · 队列 ${q.pending}` : ''})…`;
             const cancelBtn = doc.createElement('button');
             cancelBtn.type = 'button';
             cancelBtn.className = 'tct-vis-mini-btn';
@@ -1308,35 +1652,15 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         const idx = Math.min(items.length - 1, Math.max(0, store.activeIndex ?? items.length - 1));
         const current = items[idx];
         const collapsed = store.collapsed === true;
+        const sbGroup = resolveActiveStoryboardShots(items, idx);
+        const defaultView = sbGroup ? (v.storyboardLayout === 'single' ? 'single' : 'grid') : 'single';
+        const isGridView = Boolean(sbGroup) && (store.viewMode ? store.viewMode === 'grid' : defaultView === 'grid');
 
         const card = doc.createElement('div');
-        card.className = 'tct-vis-card';
-        card.style.maxWidth = `${v.imageDisplayWidth || 72}%`;
+        card.className = isGridView ? 'tct-vis-card tct-vis-card-storyboard' : 'tct-vis-card';
+        const baseMaxW = v.imageDisplayWidth || 72;
+        card.style.maxWidth = isGridView ? `${Math.max(88, baseMaxW)}%` : `${baseMaxW}%`;
 
-        let img = null;
-        if (!collapsed) {
-            const mediaWrap = doc.createElement('div');
-            mediaWrap.className = 'tct-vis-media';
-            img = doc.createElement('img');
-            img.src = current.path;
-            img.alt = current.scenePrompt || 'AI 剧情插画';
-            img.loading = 'lazy';
-            img.addEventListener('click', () => openLightbox(current));
-            mediaWrap.append(img);
-            card.append(mediaWrap);
-        }
-
-        const bar = doc.createElement('div');
-        bar.className = 'tct-vis-card-bar';
-
-        const meta = doc.createElement('span');
-        meta.className = 'tct-vis-card-meta';
-        meta.textContent = collapsed
-            ? `🖼️ 已折叠插画 (${items.length} 张)`
-            : `${current.width || '?'}×${current.height || '?'} · ${current.backend === 'comfy' ? 'ComfyUI' : 'Forge'}`;
-
-        const btns = doc.createElement('div');
-        btns.className = 'tct-vis-card-btns';
         const mk = (text, title, fn) => {
             const b = doc.createElement('button');
             b.type = 'button';
@@ -1347,9 +1671,116 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             return b;
         };
 
-        if (items.length > 1) {
+        let singleImg = null;
+        if (!collapsed) {
+            if (isGridView && sbGroup) {
+                const shots = sbGroup.shots;
+                const firstIsWide = (shots[0]?.item?.width || 0) > (shots[0]?.item?.height || 0);
+                const heroLayout = shots.length === 3 && (firstIsWide || (shots[1]?.item?.height || 0) >= (shots[1]?.item?.width || 0));
+
+                const grid = doc.createElement('div');
+                grid.className = 'tct-vis-sb-grid';
+                grid.dataset.count = String(Math.min(4, shots.length));
+                grid.dataset.hero = String(heroLayout);
+
+                for (let s = 0; s < shots.length; s += 1) {
+                    const { item: shotItem, versions } = shots[s];
+                    const cell = doc.createElement('figure');
+                    cell.className = 'tct-vis-sb-cell';
+                    const isWideShot = (shotItem.width || 0) > (shotItem.height || 0);
+                    cell.dataset.orient = isWideShot ? 'landscape' : 'portrait';
+
+                    const media = doc.createElement('div');
+                    media.className = 'tct-vis-sb-media';
+                    const sImg = doc.createElement('img');
+                    sImg.src = shotItem.path;
+                    sImg.alt = shotItem.shotTitle || shotItem.scenePrompt || `分镜 ${s + 1}`;
+                    sImg.loading = 'lazy';
+                    sImg.addEventListener('click', () => openLightbox(shotItem));
+
+                    const badge = doc.createElement('span');
+                    badge.className = 'tct-vis-sb-badge';
+                    const numStr = String(shotItem.shotIndex || (s + 1)).padStart(2, '0');
+                    const titleStr = shotItem.shotTitle || `镜头 ${s + 1}`;
+                    badge.textContent = `${numStr} · ${titleStr}${roleBadgeSuffix(shotItem.shotRole)}${versions > 1 ? ` (v${versions})` : ''}`;
+
+                    media.append(sImg, badge);
+
+                    const cellBar = doc.createElement('figcaption');
+                    cellBar.className = 'tct-vis-sb-cell-bar';
+                    const cellMeta = doc.createElement('span');
+                    cellMeta.className = 'tct-vis-card-meta';
+                    cellMeta.textContent = `${shotItem.width || '?'}×${shotItem.height || '?'}`;
+
+                    const cellBtns = doc.createElement('div');
+                    cellBtns.className = 'tct-vis-card-btns';
+                    const shotRegen = regenerateButton(() => shotItem);
+                    setRegenerateBusy(shotRegen, Boolean(activeJob));
+                    cellBtns.append(
+                        imageCopyButton(sImg, 'tct-vis-mini-btn', say),
+                        shotRegen,
+                        mk('✏️', '单独修改此格分镜词条并重绘', btn => openPromptPopover(
+                            btn,
+                            messageId,
+                            shotItem.scenePrompt || '',
+                            shotItem.aspect || v.aspect,
+                            {
+                                replaceShotMeta: {
+                                    storyboardGroupId: shotItem.storyboardGroupId,
+                                    shotIndex: shotItem.shotIndex || (s + 1),
+                                    shotTotal: shotItem.shotTotal || shots.length,
+                                    shotTitle: shotItem.shotTitle || '',
+                                    storyboardScript: shotItem.storyboardScript || '',
+                                },
+                            },
+                        )),
+                    );
+                    cellBar.append(cellMeta, cellBtns);
+                    cell.append(media, cellBar);
+                    grid.append(cell);
+                }
+                card.append(grid);
+            } else {
+                const mediaWrap = doc.createElement('div');
+                mediaWrap.className = 'tct-vis-media';
+                singleImg = doc.createElement('img');
+                singleImg.src = current.path;
+                singleImg.alt = current.scenePrompt || 'AI 剧情插画';
+                singleImg.loading = 'lazy';
+                singleImg.addEventListener('click', () => openLightbox(current));
+                if (current.shotTitle || current.shotTotal > 1) {
+                    const badge = doc.createElement('span');
+                    badge.className = 'tct-vis-sb-badge';
+                    const numStr = String(current.shotIndex || 1).padStart(2, '0');
+                    badge.textContent = `${numStr}${current.shotTotal > 1 ? `/${String(current.shotTotal).padStart(2, '0')}` : ''} · ${current.shotTitle || '分镜'}${roleBadgeSuffix(current.shotRole)}`;
+                    mediaWrap.append(badge);
+                }
+                mediaWrap.append(singleImg);
+                card.append(mediaWrap);
+            }
+        }
+
+        const bar = doc.createElement('div');
+        bar.className = 'tct-vis-card-bar';
+
+        const meta = doc.createElement('span');
+        meta.className = 'tct-vis-card-meta';
+        if (collapsed) {
+            meta.textContent = sbGroup
+                ? `🎬 已折叠分镜组 (${sbGroup.shots.length} 镜 / 共 ${items.length} 张)`
+                : `🖼️ 已折叠插画 (${items.length} 张)`;
+        } else if (isGridView && sbGroup) {
+            meta.textContent = `🎬 场景分镜组 (${sbGroup.shots.length} 镜) · ${current.backend === 'comfy' ? 'ComfyUI' : 'Forge'}`;
+        } else {
+            meta.textContent = `${current.width || '?'}×${current.height || '?'} · ${current.backend === 'comfy' ? 'ComfyUI' : 'Forge'}`;
+        }
+
+        const btns = doc.createElement('div');
+        btns.className = 'tct-vis-card-btns';
+
+        if (!isGridView && items.length > 1) {
             btns.append(
-                mk('◀', '上一版本', async () => {
+                mk('◀', '上一张 / 上一分镜', async () => {
                     const ctx = getCtx(win);
                     store.activeIndex = (idx - 1 + items.length) % items.length;
                     writeMessageVisualStore(msg, store);
@@ -1362,7 +1793,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             countSpan.textContent = `${idx + 1}/${items.length}`;
             btns.append(countSpan);
             btns.append(
-                mk('▶', '下一版本', async () => {
+                mk('▶', '下一张 / 下一分镜', async () => {
                     const ctx = getCtx(win);
                     store.activeIndex = (idx + 1) % items.length;
                     writeMessageVisualStore(msg, store);
@@ -1372,35 +1803,88 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             );
         }
 
-        const regenerate = regenerateButton(() => current);
-        setRegenerateBusy(regenerate, Boolean(activeJob));
-        btns.append(
-            mk('🔍', '全屏灯箱', () => openLightbox(current)),
-            ...(img ? [imageCopyButton(img, 'tct-vis-mini-btn', say)] : []),
-            regenerate,
-            mk('✏️', '修改画面词重绘', btn => openPromptPopover(btn, messageId, current.scenePrompt || '', current.aspect || v.aspect)),
-            mk('🖼️', '设为聊天沉浸背景', () => applyChatBackground(current.path, { persistBg: true })),
-            mk(collapsed ? '▾ 展开' : '▴ 折叠', '折叠或展开插画', async () => {
-                const ctx = getCtx(win);
-                store.collapsed = !collapsed;
-                writeMessageVisualStore(msg, store);
-                await ctx?.saveChat?.().catch(() => {});
-                scheduleRender();
-            }),
-            mk('🗑️', '移除这张插画', async () => {
-                const ctx = getCtx(win);
-                items.splice(idx, 1);
-                if (items.length === 0) {
-                    const tags = extractSceneImgTags(msg.mes);
-                    store.dismissedAutoHash = tags.length ? hashStr(tags[0]) : 'manual';
-                }
-                store.activeIndex = Math.max(0, Math.min(idx, items.length - 1));
-                writeMessageVisualStore(msg, store);
-                await ctx?.saveChat?.().catch(() => {});
-                if (currentBgUrl === current.path) applyChatBackground('');
-                scheduleRender();
-            }),
-        );
+        if (sbGroup) {
+            btns.append(
+                mk(isGridView ? '▢ 单张浏览' : `⊞ 分镜画板 (${sbGroup.shots.length})`, '切换多格分镜画板或单张轮播视图', async () => {
+                    const ctx = getCtx(win);
+                    store.viewMode = isGridView ? 'single' : 'grid';
+                    writeMessageVisualStore(msg, store);
+                    await ctx?.saveChat?.().catch(() => {});
+                    scheduleRender();
+                }),
+            );
+        }
+
+        if (isGridView && sbGroup) {
+            const fullScript = current.storyboardScript
+                || sbGroup.shots.map(s => s.item.scenePrompt || '').filter(Boolean).join('\n||\n');
+            btns.append(
+                mk('🔍 全屏连看', '在灯箱中按顺序全屏浏览整套分镜', () => openLightbox(sbGroup.shots[0].item)),
+                mk('🎬 编辑/重拍分镜', '修改整套分镜脚本或重新导演分镜', btn => openPromptPopover(
+                    btn,
+                    messageId,
+                    fullScript,
+                    current.aspect || v.aspect,
+                    { storyboardPreset: sbGroup.shots.length <= 2 ? 'multi_2' : 'multi_3' },
+                )),
+                mk(collapsed ? '▾ 展开' : '▴ 折叠', '折叠或展开分镜画板', async () => {
+                    const ctx = getCtx(win);
+                    store.collapsed = !collapsed;
+                    writeMessageVisualStore(msg, store);
+                    await ctx?.saveChat?.().catch(() => {});
+                    scheduleRender();
+                }),
+                mk('🗑️', '移除当前这组分镜', async () => {
+                    const ctx = getCtx(win);
+                    const gid = sbGroup.groupId;
+                    const swipeKey = jobKey(activeCharacterInfo(ctx)?.avatar || '', normChatId(ctx?.chatId || ctx?.getCurrentChatId?.() || ''), messageId, Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0);
+                    forgetCommittedRecords(swipeKey, it => it?.storyboardGroupId === gid);
+                    const remaining = items.filter(it => it?.storyboardGroupId !== gid);
+                    store.items = remaining;
+                    if (remaining.length === 0) {
+                        const tags = extractSceneImgTags(msg.mes);
+                        store.dismissedAutoHash = tags.length ? hashStr(tags.join('||')) : 'manual';
+                    }
+                    store.activeIndex = Math.max(0, remaining.length - 1);
+                    writeMessageVisualStore(msg, store);
+                    await ctx?.saveChat?.().catch(() => {});
+                    scheduleRender();
+                }),
+            );
+        } else {
+            const regenerate = regenerateButton(() => current);
+            setRegenerateBusy(regenerate, Boolean(activeJob));
+            btns.append(
+                mk('🔍', '全屏灯箱', () => openLightbox(current)),
+                ...(singleImg ? [imageCopyButton(singleImg, 'tct-vis-mini-btn', say)] : []),
+                regenerate,
+                mk('🎬 分镜/改词', '修改画面词或将本楼拆解为多角度/切镜分镜图', btn => openPromptPopover(btn, messageId, current.storyboardScript || current.scenePrompt || '', current.aspect || v.aspect)),
+                mk('🖼️', '设为聊天沉浸背景', () => applyChatBackground(current.path, { persistBg: true })),
+                mk(collapsed ? '▾ 展开' : '▴ 折叠', '折叠或展开插画', async () => {
+                    const ctx = getCtx(win);
+                    store.collapsed = !collapsed;
+                    writeMessageVisualStore(msg, store);
+                    await ctx?.saveChat?.().catch(() => {});
+                    scheduleRender();
+                }),
+                mk('🗑️', '移除这张插画', async () => {
+                    const ctx = getCtx(win);
+                    const removed = items[idx];
+                    const swipeKey = jobKey(activeCharacterInfo(ctx)?.avatar || '', normChatId(ctx?.chatId || ctx?.getCurrentChatId?.() || ''), messageId, Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0);
+                    if (removed) forgetCommittedRecords(swipeKey, it => isSameVisualRecord(it, removed));
+                    items.splice(idx, 1);
+                    if (items.length === 0) {
+                        const tags = extractSceneImgTags(msg.mes);
+                        store.dismissedAutoHash = tags.length ? hashStr(tags.join('||')) : 'manual';
+                    }
+                    store.activeIndex = Math.max(0, Math.min(idx, items.length - 1));
+                    writeMessageVisualStore(msg, store);
+                    await ctx?.saveChat?.().catch(() => {});
+                    if (currentBgUrl === current.path) applyChatBackground('');
+                    scheduleRender();
+                }),
+            );
+        }
 
         bar.append(meta, btns);
         card.append(bar);
@@ -1470,7 +1954,22 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             const swipeId = Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0;
             const key = jobKey(chInfo?.avatar || '', chatId, messageId, swipeId);
             const activeJob = activeJobs.get(key) || null;
-            const store = getMessageVisualStore(msg);
+            let store = getMessageVisualStore(msg);
+            if (!store?.dismissedAutoHash && committedRecords.has(key)) {
+                const { items: healedItems, healed } = mergeMissingCommittedItems(store?.items, key);
+                if (healed && healedItems.length > 0) {
+                    const hasMultiGroup = healedItems.some(it => Boolean(it?.storyboardGroupId));
+                    store = {
+                        ...(store || {}),
+                        items: healedItems,
+                        activeIndex: Math.min(healedItems.length - 1, Math.max(0, store?.activeIndex ?? (healedItems.length - 1))),
+                        collapsed: Boolean(store?.collapsed),
+                        ...(hasMultiGroup && !store?.viewMode ? { viewMode: v.storyboardLayout === 'single' ? 'single' : 'grid' } : {}),
+                    };
+                    writeMessageVisualStore(msg, store);
+                    void ctx.saveChat?.().catch(() => {});
+                }
+            }
             const hasContent = Boolean(activeJob) || (Array.isArray(store?.items) && store.items.length > 0);
 
             if (!v.enabled || !hasContent) {
@@ -1482,8 +1981,12 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
                 key,
                 busy: Boolean(activeJob),
                 stage: activeJob?.stage || '',
+                shotCur: activeJob?.shotCurrent || 0,
+                shotTot: activeJob?.shotTotal || 1,
                 elapsed: activeJob ? Math.round((Date.now() - activeJob.startedAt) / 1000) : 0,
                 idx: store?.activeIndex ?? 0,
+                viewMode: store?.viewMode || '',
+                layoutPref: v.storyboardLayout,
                 collapsed: Boolean(store?.collapsed),
                 width: v.imageDisplayWidth,
                 items: (store?.items || []).map(i => i.id || i.path),
@@ -1568,7 +2071,8 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         const tags = extractSceneImgTags(snap.msg.mes);
 
         if (tags.length > 0) {
-            const tagHash = hashStr(tags[0]);
+            const joinedTags = tags.join('\n||\n');
+            const tagHash = hashStr(joinedTags);
             if (store?.dismissedAutoHash === tagHash) return;
             if (store?.items?.some(item => item.autoTagHash === tagHash)) return;
             if (activeJobs.has(key)) return;
@@ -1577,7 +2081,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
 
             markAutoDispatched(key, tagHash);
             void runSnapshotGeneration(snap, {
-                sceneTags: tags[0],
+                sceneTags: tags,
                 autoTagHash: tagHash,
                 isAutoFallback: false,
                 silentError: false,
@@ -1608,6 +2112,10 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
     };
 
     const onMessageReceived = messageId => {
+        const c = getCtx(win);
+        const msg = c?.chat?.[Number(messageId)];
+        // Defer auto-extraction if the message is an intermediate tool_calls step before final prose settles
+        if (lastGenType && msg?.extra?.finish_reason === 'tool_calls') return;
         triggerAutoVisualForMessage(messageId);
     };
 
@@ -1646,7 +2154,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         if (isFallback && (!v.autoFallbackExtract || messageId < 1 || !shouldAutoFallbackText(detail.text))) {
             return;
         }
-        const tagHash = isFallback ? computeFallbackHash(detail.text) : hashStr(tags[0]);
+        const tagHash = isFallback ? computeFallbackHash(detail.text) : hashStr(tags.join('\n||\n'));
 
         if (activeJobs.has(key)) return;
         if (isFallback ? autoDispatched.has(key) : autoDispatched.get(key) === tagHash) return;
@@ -1689,7 +2197,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             autoTagHash: tagHash,
         };
         void runSnapshotGeneration(snap, {
-            sceneTags: isFallback ? '' : tags[0],
+            sceneTags: isFallback ? '' : tags,
             autoTagHash: tagHash,
             isAutoFallback: isFallback,
             silentError: false,
@@ -1712,6 +2220,15 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
     };
 
     const onSettingsUpdate = () => {
+        const v = getVisual();
+        if (!v.enabled) {
+            for (const job of activeJobs.values()) {
+                job.controller.abort(new DOMException('Visual disabled', 'AbortError'));
+            }
+            closePopover();
+            closeLightbox();
+            applyChatBackground('');
+        }
         syncRegexAndPrompt();
         const isNight = String(owner.localStorage?.getItem('tavern-optimizer.night-mode') === 'on');
         if (lightboxRoot) lightboxRoot.dataset.night = isNight;

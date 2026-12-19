@@ -2039,6 +2039,346 @@ export function createCharacterFileSystem(host, {
     };
     searchBar?.addEventListener('input', onNativeSearchInput);
 
+    let lastPickerFolderId = ROOT_FOLDER_VIEW;
+
+    function buildPickerExplorer(options = {}) {
+        ensureInitialClassification();
+        const {
+            doc: targetDoc = doc,
+            container,
+            panel,
+            characters: rawChars = getCharacters(),
+            currentCharacter = null,
+            initialState = null,
+            sortModes = [],
+            initialSort = 'recent',
+            onSaveSort = null,
+            sortCharactersFn = list => list,
+            renderPortraitFn = null,
+            showRowsFn = null,
+            onOpenRecent,
+            onStartNew,
+            onOpenHistory,
+            onClosePicker,
+            onLayout = null,
+        } = options;
+
+        if (!container) return;
+        const fs = getFs();
+        const validFolder = id => id === ALL_CHARACTERS_VIEW || id === ROOT_FOLDER_VIEW || fs.folders.some(f => f.id === id);
+
+        let intent = initialState?.intent === 'new' ? 'new' : 'open';
+        let folderId = initialState?.folderId !== undefined && validFolder(initialState.folderId)
+            ? initialState.folderId
+            : (validFolder(lastPickerFolderId) ? lastPickerFolderId : ROOT_FOLDER_VIEW);
+
+        const mk = (tag, cls, text) => {
+            const node = targetDoc.createElement(tag);
+            if (cls) node.className = cls;
+            if (text !== undefined) node.textContent = text;
+            return node;
+        };
+        const mkBtn = (text, cls, fn, ariaLabel = '') => {
+            const b = mk('button', `tct-button ${cls || ''}`.trim(), text);
+            b.type = 'button';
+            if (ariaLabel) {
+                b.title = ariaLabel;
+                b.setAttribute('aria-label', ariaLabel);
+            }
+            b.addEventListener('click', fn);
+            return b;
+        };
+
+        container.replaceChildren();
+
+        // 1. Header with segmented mode tabs: [打开对话] | [＋ 新建对话] + [返回]
+        const topRow = mk('div', 'tct-row tct-picker-head-row');
+        const modeTabs = mk('div', 'tct-picker-intent-tabs');
+        const openModeBtn = mkBtn('打开对话', 'tct-picker-intent-btn', () => {
+            if (intent === 'open') return;
+            intent = 'open';
+            syncHeaderState();
+            fillList();
+        }, '切换到打开对话模式（优先打开最近聊天，也可点右侧新建）');
+        const newModeBtn = mkBtn('＋ 新建对话', 'tct-picker-intent-btn', () => {
+            if (intent === 'new') return;
+            intent = 'new';
+            syncHeaderState();
+            fillList();
+        }, '切换到新建对话模式（点击角色直接新开一局空白对话）');
+        modeTabs.append(openModeBtn, newModeBtn);
+
+        const backBtn = mkBtn('返回', '', () => onClosePicker?.(), '返回全部对话列表');
+        topRow.append(modeTabs, backBtn);
+
+        // 2. Quick action banner for starting a brand-new chat with the current active character
+        const quickCurrentWrap = mk('div', 'tct-picker-current-new-wrap');
+        if (currentCharacter?.avatar) {
+            const quickCard = mk('div', 'tct-picker-current-card');
+            const quickInfo = mk('div', 'tct-picker-current-info');
+            if (typeof renderPortraitFn === 'function') {
+                quickInfo.append(renderPortraitFn(currentCharacter));
+            }
+            const quickCopy = mk('div', 'tct-picker-current-copy');
+            quickCopy.append(
+                mk('strong', 'tct-picker-current-title', `当前角色：${currentCharacter.name || currentCharacter.avatar}`),
+                mk('span', 'tct-muted', '保留当前聊天与草稿，另开一局全新开场白标签'),
+            );
+            quickInfo.append(quickCopy);
+            const quickGo = mkBtn('＋ 直接新建对话', 'tct-add tct-picker-current-go', () => {
+                onStartNew?.(currentCharacter);
+            }, `为「${currentCharacter.name || currentCharacter.avatar}」新建一个空白对话标签`);
+            quickCard.append(quickInfo, quickGo);
+            quickCurrentWrap.append(quickCard);
+        }
+
+        // 3. Folder breadcrumb & view toolbar
+        const navWrap = mk('div', 'tct-picker-fs-nav');
+
+        // 4. Search & Sort bar
+        const search = mk('input');
+        search.id = 'tct-search';
+        search.type = 'search';
+        search.autocomplete = 'off';
+        search.placeholder = '搜索角色或文件夹名称…';
+        search.setAttribute('aria-label', '搜索角色或文件夹名称');
+        if (initialState?.search) search.value = initialState.search;
+
+        const sort = mk('select');
+        sort.id = 'tct-sort';
+        sort.setAttribute('aria-label', '角色排序方式');
+        for (const [val, labelText] of sortModes) {
+            const o = mk('option', '', labelText);
+            o.value = val;
+            sort.append(o);
+        }
+        const startSort = initialState?.sort && sortModes.some(([v]) => v === initialState.sort)
+            ? initialState.sort
+            : initialSort;
+        if (sortModes.some(([v]) => v === startSort)) sort.value = startSort;
+
+        const searchBar = mk('div', 'tct-search-bar');
+        searchBar.append(search, sort);
+
+        // 5. Folder + Character List container
+        const list = mk('div');
+        list.id = 'tct-character-list';
+
+        container.append(topRow, quickCurrentWrap, navWrap, searchBar, list);
+
+        function syncHeaderState() {
+            openModeBtn.dataset.active = String(intent === 'open');
+            newModeBtn.dataset.active = String(intent === 'new');
+            openModeBtn.setAttribute('aria-pressed', String(intent === 'open'));
+            newModeBtn.setAttribute('aria-pressed', String(intent === 'new'));
+            if (panel) {
+                panel.dataset.intent = intent;
+                panel.setAttribute('aria-label', intent === 'new' ? '新建对话' : '打开对话');
+            }
+            quickCurrentWrap.dataset.prominent = String(intent === 'new');
+        }
+
+        function navigateFolder(nextFolderId) {
+            folderId = validFolder(nextFolderId) ? nextFolderId : ROOT_FOLDER_VIEW;
+            lastPickerFolderId = folderId;
+            if (panel) panel.scrollTop = 0;
+            fillList();
+        }
+
+        function renderFolderNav(counts) {
+            navWrap.replaceChildren();
+            const crumbs = mk('div', 'tct-picker-crumbs');
+
+            if (folderId && folderId !== ALL_CHARACTERS_VIEW) {
+                const curFolder = fs.folders.find(f => f.id === folderId);
+                const upBtn = mkBtn('↑ 上级', 'tct-picker-nav-mini', () => {
+                    navigateFolder(curFolder?.parentId || ROOT_FOLDER_VIEW);
+                }, '返回上一级文件夹');
+                crumbs.append(upBtn);
+            }
+
+            const rootBtn = mkBtn(`根目录 (${counts.rootCount})`, 'tct-picker-crumb', () => {
+                navigateFolder(ROOT_FOLDER_VIEW);
+            });
+            rootBtn.dataset.active = String(folderId === ROOT_FOLDER_VIEW);
+            crumbs.append(rootBtn);
+
+            if (folderId === ALL_CHARACTERS_VIEW) {
+                crumbs.append(mk('span', 'tct-picker-crumb-sep', '/'));
+                const flatTag = mk('span', 'tct-picker-crumb', `全部平铺 (${counts.totalCount})`);
+                flatTag.dataset.active = 'true';
+                crumbs.append(flatTag);
+            } else if (folderId) {
+                for (const node of getFolderPathChain(fs, folderId)) {
+                    crumbs.append(mk('span', 'tct-picker-crumb-sep', '/'));
+                    const cBtn = mkBtn(node.name, 'tct-picker-crumb', () => navigateFolder(node.id));
+                    cBtn.dataset.active = String(node.id === folderId);
+                    crumbs.append(cBtn);
+                }
+            }
+
+            const tools = mk('div', 'tct-picker-fs-tools');
+            const flatToggle = mkBtn(
+                folderId === ALL_CHARACTERS_VIEW ? '文件夹视图' : `全部 (${counts.totalCount})`,
+                'tct-picker-nav-mini',
+                () => navigateFolder(folderId === ALL_CHARACTERS_VIEW ? ROOT_FOLDER_VIEW : ALL_CHARACTERS_VIEW),
+                folderId === ALL_CHARACTERS_VIEW ? '切换回文件夹分层浏览' : '平铺展示全部角色卡',
+            );
+            flatToggle.dataset.active = String(folderId === ALL_CHARACTERS_VIEW);
+
+            const mgrBtn = mkBtn('管理', 'tct-picker-nav-mini', () => {
+                onClosePicker?.();
+                openModal(folderId);
+            }, '打开全屏角色卡文件管理系统 (Alt+C)');
+
+            tools.append(flatToggle, mgrBtn);
+            navWrap.append(crumbs, tools);
+        }
+
+        function snapshotForHistory() {
+            return {
+                intent,
+                folderId,
+                search: search.value,
+                sort: sort.value,
+                scroll: panel ? panel.scrollTop : 0,
+                count: list.querySelectorAll('.tct-character-choice').length,
+            };
+        }
+
+        let initialBatchCount = initialState?.count;
+
+        function fillList() {
+            list.replaceChildren();
+            const allChars = (Array.isArray(rawChars) ? rawChars : getCharacters()).filter(c => c?.avatar);
+            const counts = computeFolderCounts(fs, allChars);
+            renderFolderNav(counts);
+
+            const q = search.value.trim().toLocaleLowerCase();
+            const isFlatOrSearching = folderId === ALL_CHARACTERS_VIEW || Boolean(q);
+
+            // Render clickable child folder cards when browsing hierarchically without search text
+            let childFolders = [];
+            if (!isFlatOrSearching) {
+                childFolders = getChildFolders(fs, folderId);
+                if (childFolders.length > 0) {
+                    const folderList = mk('div', 'tct-picker-folder-list');
+                    for (const folder of childFolders) {
+                        const recCount = counts.recursive.get(folder.id) || 0;
+                        const subCount = getChildFolders(fs, folder.id).length;
+                        const fBtn = mk('button', 'tct-button tct-picker-folder-row');
+                        fBtn.type = 'button';
+                        const icon = createFolderSvg(folder.color);
+                        const copy = mk('span', 'tct-picker-folder-copy');
+                        copy.append(
+                            mk('span', 'tct-picker-folder-title', folder.name),
+                            mk('span', 'tct-muted', `${recCount} 个角色${subCount ? ` · ${subCount} 个子文件夹` : ''}`),
+                        );
+                        const badge = mk('span', 'tct-picker-folder-badge', `${recCount}`);
+                        const arrow = mk('span', 'tct-picker-folder-arrow', '▸');
+                        arrow.setAttribute('aria-hidden', 'true');
+                        fBtn.append(icon, copy, badge, arrow);
+                        fBtn.addEventListener('click', () => navigateFolder(folder.id));
+                        folderList.append(fBtn);
+                    }
+                    list.append(folderList);
+                }
+            }
+
+            // Filter characters:
+            // - When searching: search across ALL folders (or within selected folder if user wants,穿透全库 is fastest & shows path)
+            // - When browsing folder: show characters directly inside `folderId` (plus `fs.includeSubfolders` if enabled on non-root)
+            const matchedChars = allChars.filter(c => {
+                const fid = getCharacterFolderId(fs, c.avatar);
+                const pathLabel = fid ? getFolderPathLabel(fs, fid, ' / ') : '';
+                if (q) {
+                    const hay = `${c.name || ''}\n${c.avatar || ''}\n${pathLabel}`.toLocaleLowerCase();
+                    return hay.includes(q);
+                }
+                if (folderId === ALL_CHARACTERS_VIEW) return true;
+                const includeSub = Boolean(folderId) && fs.includeSubfolders;
+                return matchesFolderView(fs, c.avatar, folderId, { includeSubfolders: includeSub });
+            });
+
+            sortCharactersFn(matchedChars, sort.value);
+
+            const buildRow = c => {
+                const fid = getCharacterFolderId(fs, c.avatar);
+                const pathLabel = fid ? getFolderPathLabel(fs, fid, ' / ') : '根目录未分类';
+                const item = mk('div', 'tct-character-choice');
+                item.dataset.intent = intent;
+
+                const isNewIntent = intent === 'new';
+                const primaryBtn = mkBtn(
+                    '',
+                    'tct-picker-char-main',
+                    () => (isNewIntent ? onStartNew?.(c) : onOpenRecent?.(c)),
+                    isNewIntent ? `与「${c.name}」新建空白对话` : `打开「${c.name}」的最近聊天`,
+                );
+                if (typeof renderPortraitFn === 'function') {
+                    primaryBtn.append(renderPortraitFn(c));
+                }
+                const copy = mk('span', 'tct-character-copy', c.name || c.avatar);
+                const subText = isFlatOrSearching || (folderId && fs.includeSubfolders)
+                    ? `${pathLabel} · ${isNewIntent ? '点击新建对话' : '最近聊天'}`
+                    : (isNewIntent ? '点击直接新建空白对话' : '打开最近聊天');
+                copy.append(mk('span', 'tct-muted', subText));
+                primaryBtn.append(copy);
+
+                const sideActions = mk('div', 'tct-picker-char-actions');
+                if (isNewIntent) {
+                    const recentSmall = mkBtn('最近', 'tct-picker-sub-btn', () => onOpenRecent?.(c), `打开「${c.name}」的最近聊天`);
+                    sideActions.append(recentSmall);
+                } else {
+                    const freshBtn = mkBtn('＋ 新建', 'tct-picker-fresh-btn', () => onStartNew?.(c), `与「${c.name}」直接新建一局空白对话`);
+                    sideActions.append(freshBtn);
+                }
+
+                const historyBtn = mkBtn('历史', 'tct-picker-sub-btn', () => {
+                    onOpenHistory?.(c, snapshotForHistory());
+                }, `查看「${c.name}」的全部历史对话与分支`);
+                const arrow = mk('span', 'tct-history-arrow', '→');
+                arrow.setAttribute('aria-hidden', 'true');
+                historyBtn.append(arrow);
+                sideActions.append(historyBtn);
+
+                item.append(primaryBtn, sideActions);
+                return item;
+            };
+
+            if (matchedChars.length > 0) {
+                if (!isFlatOrSearching && childFolders.length > 0) {
+                    list.append(mk('div', 'tct-picker-section-caption', folderId ? '本目录直属角色' : '根目录未分类角色'));
+                }
+                if (typeof showRowsFn === 'function') {
+                    showRowsFn(list, matchedChars, buildRow, initialBatchCount);
+                } else {
+                    for (const c of matchedChars) list.append(buildRow(c));
+                }
+            } else if (childFolders.length === 0) {
+                list.append(mk('p', 'tct-muted', q ? '没有匹配的角色或文件夹' : '此文件夹下暂无角色卡'));
+            }
+
+            initialBatchCount = undefined;
+            onLayout?.();
+        }
+
+        let searchTimer = 0;
+        search.addEventListener('input', () => {
+            host.clearTimeout(searchTimer);
+            searchTimer = host.setTimeout(() => {
+                if (search.isConnected) fillList();
+            }, 130);
+        });
+        sort.addEventListener('change', () => {
+            host.clearTimeout(searchTimer);
+            onSaveSort?.(sort.value);
+            fillList();
+        });
+
+        syncHeaderState();
+        fillList();
+    }
     // Bootstrap immediately if characters already exist
     installNativeEntitiesFilterHook();
     ensureInitialClassification();
@@ -2059,6 +2399,7 @@ export function createCharacterFileSystem(host, {
             if (sidebarRoot) sidebarRoot.dataset.night = String(nightMode);
             if (quickMoveMenu) quickMoveMenu.dataset.night = String(nightMode);
         },
+        renderPickerView: buildPickerExplorer,
         // Helper API consumed by parallel tab character picker (+ button)
         listPickerOptions(characters = getCharacters()) {
             ensureInitialClassification();
