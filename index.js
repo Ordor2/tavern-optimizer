@@ -8,12 +8,15 @@ import { getCurrentUserHandle } from '../../../user.js';
 import { createModeSwitch, saveTabList, takeTabList } from './modes.js';
 import { installBranching } from './message-actions.js';
 import { createWorldBookStudio } from './world-book-studio.js';
+import { ensureVisualSettings } from './visual-engine.js';
+import { createVisualStudio } from './visual-studio.js';
+import { installChatVisuals } from './visual-chat.js';
 
 const KEY = 'tavern_optimizer';
 const CONTROLLER = '__TAVERN_OPTIMIZER__';
 const nativeProxyModules = new WeakMap();
 const profileInstances = new WeakMap();
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 
 // One-time import. Do not share mutable objects or credentials with another extension.
 function initialSettings(previous) {
@@ -113,6 +116,7 @@ async function initialize() {
     if (child && !bridge) throw new Error('主页面设置接口尚未就绪，请刷新后重试。');
     const fresh = !child && !extension_settings[KEY];
     const settings = child ? bridge.settings : (extension_settings[KEY] ||= initialSettings(extension_settings.parallel_tavern));
+    settings.visual = ensureVisualSettings(settings.visual);
     const runningMode = child || settings.runtimeMode === 'multi-window' ? 'multi-window' : 'low-memory';
     if (typeof settings.rememberCharacterSettings !== 'boolean') settings.rememberCharacterSettings = false;
     if (!child) settings.runtimeMode = runningMode;
@@ -163,6 +167,8 @@ async function initialize() {
                 <label class="checkbox_label" for="tct-extension-actions-below"><input id="tct-extension-actions-below" type="checkbox"><span>将消息操作移到正文下方</span></label>
                 <div class="tct-extension-actions">
                 <button type="button" class="menu_button" id="tct-extension-open-worldbook">📖 打开世界书阅读与编辑器 (Alt+W)</button>
+                <button type="button" class="menu_button" id="tct-extension-open-visual">🎨 打开 AI Studio 视觉生图工坊 (Alt+V)</button>
+                <button type="button" class="menu_button" id="tct-extension-open-char-cover">🖼️ 角色卡封面工坊</button>
                 </div>
                 <small>开启标签栏后，单角色聊天创建分支会自动在新标签打开，原聊天留在原位。</small>
                 <div id="tct-extension-mode-box"></div>
@@ -332,9 +338,16 @@ async function initialize() {
         try { owner.localStorage.setItem('tavern-optimizer.night-mode', night.checked ? 'on' : 'off'); } catch {}
         owner[CONTROLLER]?.setNightMode?.(night.checked);
         owner.__TCT_WORLDBOOK_THEME__?.(night.checked);
+        owner.__TCT_VISUAL_THEME__?.(night.checked);
     });
     root.querySelector('#tct-extension-open-worldbook')?.addEventListener('click', () => {
         owner.__TCT_OPEN_WORLDBOOK__?.();
+    });
+    root.querySelector('#tct-extension-open-visual')?.addEventListener('click', () => {
+        owner.__TCT_OPEN_VISUAL__?.();
+    });
+    root.querySelector('#tct-extension-open-char-cover')?.addEventListener('click', () => {
+        owner.__TCT_OPEN_VISUAL__?.({ tab: 'character' });
     });
     const alertBox = root.querySelector('#tct-extension-completion-alert');
     const notifyBox = root.querySelector('#tct-extension-completion-notify');
@@ -457,6 +470,7 @@ async function initialize() {
         if (linkBox) linkBox.checked = settings.connectMatchingApi === true;
         try { night.checked = owner.localStorage.getItem('tavern-optimizer.night-mode') === 'on'; } catch {}
         owner.__TCT_WORLDBOOK_THEME__?.(night.checked);
+        owner.__TCT_VISUAL_THEME__?.(night.checked);
         syncAlert(); syncProfileButtons(); refreshProfile(); renderProfiles();
     };
     owner.addEventListener('tct-extension-settings', sync);
@@ -471,15 +485,38 @@ async function initialize() {
         window.__TCT_OPEN_WORLDBOOK__ = name => worldBook.open(name);
         window.__TCT_WORLDBOOK_THEME__ = value => worldBook.theme(value);
     }
+    const visualStudio = child ? null : createVisualStudio(window, {
+        settings,
+        persist,
+        getActiveWindow: () => owner[CONTROLLER]?.getActiveWindow?.() || window,
+        notify: msg => owner[CONTROLLER]?.notify?.(msg) || window.toastr?.info?.(msg),
+    });
+    if (visualStudio) {
+        visualStudio.theme(night.checked);
+        window.__TCT_OPEN_VISUAL__ = opts => visualStudio.open(opts);
+        window.__TCT_VISUAL_THEME__ = value => visualStudio.theme(value);
+    }
+    const chatVisuals = installChatVisuals(owner, {
+        settings,
+        persist,
+        openStudio: opts => owner.__TCT_OPEN_VISUAL__?.(opts),
+        notify: msg => owner[CONTROLLER]?.notify?.(msg) || window.toastr?.info?.(msg),
+    });
     // 进入往返缓存（bfcache）的页面恢复后还要用这些监听，只在真正卸载时移除。
     const onPageHide = event => { if (!event.persisted) disposeSettings(); };
     const disposeBranching = installBranching(owner);
     const disposeSettings = () => {
         disposeBranching();
+        chatVisuals?.dispose?.();
         worldBook?.dispose();
+        visualStudio?.dispose();
         if (worldBook) {
             delete window.__TCT_OPEN_WORLDBOOK__;
             delete window.__TCT_WORLDBOOK_THEME__;
+        }
+        if (visualStudio) {
+            delete window.__TCT_OPEN_VISUAL__;
+            delete window.__TCT_VISUAL_THEME__;
         }
         owner.removeEventListener('tct-extension-settings', sync);
         owner.removeEventListener('tct-night-mode', sync);

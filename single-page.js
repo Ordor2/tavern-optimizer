@@ -1283,6 +1283,23 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
             await saveCurrentChat(job.key);
             log('reattach:fast', { s: sid(job.key), len: ctx().chat.length });
             job.saveFailed = false; drop(job);
+            try {
+                const chatArr = ctx().chat;
+                const msgIndex = Math.max(0, chatArr.length - 1);
+                const lastMsg = chatArr[msgIndex];
+                host.dispatchEvent(new host.CustomEvent('tct-bg-reply-complete', {
+                    detail: {
+                        avatar: job.avatar,
+                        name: job.name,
+                        chatId: job.chatId,
+                        messageId: msgIndex,
+                        swipeId: Number.isInteger(lastMsg?.swipe_id) ? lastMsg.swipe_id : 0,
+                        text: clean,
+                        key: job.key,
+                        inForeground: true,
+                    },
+                }));
+            } catch { /* 监听者异常不影响写回 */ }
             // 原生流程在回复结束时会发出“生成结束”，依赖它的脚本（变量更新等）照常触发。
             try { await emitter.emit(events.GENERATION_ENDED, ctx().chat.length); } catch { /* 监听者自己的错误不影响写回 */ }
             return true;
@@ -1395,7 +1412,24 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
                 return false;
             }
             job.bgLength = length; job.bgIndex = index; job.created = true; job.bgFails = 0; bgFailures = 0;
-            if (final) { job.bgWritten = true; persist(); }
+            if (final) {
+                job.bgWritten = true; persist();
+                const savedText = job.type === 'continue' && job.cont ? (job.cont.mes + got.text) : got.text;
+                try {
+                    host.dispatchEvent(new host.CustomEvent('tct-bg-reply-complete', {
+                        detail: {
+                            avatar: job.avatar,
+                            name: job.name,
+                            chatId: job.chatId,
+                            messageId: index,
+                            swipeId: job.type === 'swipe' ? job.swipeIndex : 0,
+                            text: savedText,
+                            key: job.key,
+                            inForeground: false,
+                        },
+                    }));
+                } catch { /* 监听者异常不影响后台写盘 */ }
+            }
             log(final ? 'bg:written' : 'bg:progress', { s: sid(job.key), index, chars: length, type: job.type });
             queueRender();
             return true;
@@ -1987,6 +2021,10 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
             panelOpen = false; pickerOpen = false; render();
             host.__TCT_OPEN_WORLDBOOK__?.();
         },
+        openVisualStudio: () => {
+            panelOpen = false; pickerOpen = false; render();
+            host.__TCT_OPEN_VISUAL__?.();
+        },
         select: key => { const session = sessions.get(key); if (session) return openSession(session); },
         close: closeTab,
         add: () => { pickerMemo = null; showPicker(); },
@@ -2146,7 +2184,7 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
         const titleSig = `${alertOn() && isOn() ? completed.length : 0}|${doc.title}`;
         if (titleSig !== titleSignature) { updateTitle(completed.length); titleSignature = `${alertOn() && isOn() ? completed.length : 0}|${doc.title}`; }
     }
-    function applyTheme() { ui.theme(nightMode); host.__TCT_WORLDBOOK_THEME__?.(nightMode); }
+    function applyTheme() { ui.theme(nightMode); host.__TCT_WORLDBOOK_THEME__?.(nightMode); host.__TCT_VISUAL_THEME__?.(nightMode); }
     function setNightMode(value) {
         nightMode = !!value;
         try { host.localStorage.setItem('tavern-optimizer.night-mode', nightMode ? 'on' : 'off'); } catch { /* ignore */ }

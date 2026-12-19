@@ -1,6 +1,7 @@
 @import url("./tabs.css");
 @import url("./frames.css");
 @import url("./world-book-studio.css");
+@import url("./visual-studio.css");
 
 /* Keep native listeners, visibility rules and edit controls intact. Only
    change the layout of the message header's children inside a regular chat. */
@@ -44,7 +45,7 @@ html.tct-actions-bottom #chat .mes_block > .ch_name > .mes_buttons > .extraMesBu
 html.tct-actions-bottom #chat .mes_block > .ch_name > .mes_buttons .mes_button { padding: 3px 5px; }
 html[data-tct-branching] #chat .mes_create_branch { cursor: progress; opacity: .45; }
 
-#tct-chat-tabs :is(.tct-tabs-mode, .tct-tabs-world) {
+#tct-chat-tabs :is(.tct-tabs-mode, .tct-tabs-world, .tct-tabs-visual) {
     margin-left: 4px;
     padding: 0 9px;
     height: 38px;
@@ -52,13 +53,13 @@ html[data-tct-branching] #chat .mes_create_branch { cursor: progress; opacity: .
     font-size: 12px;
     color: var(--tct-ink);
 }
-#tct-chat-tabs :is(.tct-tabs-mode, .tct-tabs-world) svg { width: 16px; height: 16px; color: var(--tct-accent); }
-#tct-chat-tabs :is(.tct-tabs-mode, .tct-tabs-world, .tct-tabs-list, .tct-tabs-add)[aria-expanded="true"],
-#tct-chat-tabs :is(.tct-tabs-mode, .tct-tabs-world):hover { background: var(--tct-active); }
+#tct-chat-tabs :is(.tct-tabs-mode, .tct-tabs-world, .tct-tabs-visual) svg { width: 16px; height: 16px; color: var(--tct-accent); }
+#tct-chat-tabs :is(.tct-tabs-mode, .tct-tabs-world, .tct-tabs-visual, .tct-tabs-list, .tct-tabs-add)[aria-expanded="true"],
+#tct-chat-tabs :is(.tct-tabs-mode, .tct-tabs-world, .tct-tabs-visual):hover { background: var(--tct-active); }
 @container (max-width: 620px) {
-    #tct-chat-tabs :is(.tct-tabs-mode, .tct-tabs-world) { margin-left: 2px; padding: 0; width: 34px; }
+    #tct-chat-tabs :is(.tct-tabs-mode, .tct-tabs-world, .tct-tabs-visual) { margin-left: 2px; padding: 0; width: 34px; }
     #tct-chat-tabs .tct-tabs-mode svg { display: none; }
-    #tct-chat-tabs .tct-world-name { display: none; }
+    #tct-chat-tabs :is(.tct-world-name, .tct-visual-name) { display: none; }
     #tct-chat-tabs .tct-mode-name { font-size: 11px; white-space: nowrap; }
 }
 

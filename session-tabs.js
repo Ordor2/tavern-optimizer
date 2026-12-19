@@ -42,7 +42,7 @@ function label(button, text) {
     button.setAttribute('aria-label', text);
 }
 
-export function createSessionTabs(host, { select, close, add, menu, mode, chooseMode, openWorldBook }) {
+export function createSessionTabs(host, { select, close, add, menu, mode, chooseMode, openWorldBook, openVisualStudio }) {
     const doc = host.document;
     const el = (tag, cls, text) => {
         const node = doc.createElement(tag);
@@ -99,11 +99,18 @@ export function createSessionTabs(host, { select, close, add, menu, mode, choose
         worldBtn.append(el('span', 'tct-world-name', '世界书'));
         worldBtn.setAttribute('aria-haspopup', 'dialog');
     }
+    const visualBtn = typeof openVisualStudio === 'function'
+        ? button('tct-tabs-visual', 'AI Studio 视觉生图工坊 (Alt+V)', 'M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5zm3 11l3.5-4.5 2.5 3 3.5-4.5L19 16H7z', openVisualStudio)
+        : null;
+    if (visualBtn) {
+        visualBtn.append(el('span', 'tct-visual-name', '视觉工坊'));
+        visualBtn.setAttribute('aria-haspopup', 'dialog');
+    }
     for (const control of [list, plus, change]) {
         control.setAttribute('aria-haspopup', 'dialog');
         control.setAttribute('aria-expanded', 'false');
     }
-    bar.append(list, prev, track, hint, next, ...(worldBtn ? [worldBtn] : []), change, plus);
+    bar.append(list, prev, track, hint, next, ...(visualBtn ? [visualBtn] : []), ...(worldBtn ? [worldBtn] : []), change, plus);
 
     const slots = new Map(), nodes = new Map();
     let currentDoc = null, active = null, lastActive = null, order = [], frame = 0, reveal = false;
@@ -174,7 +181,14 @@ export function createSessionTabs(host, { select, close, add, menu, mode, choose
                 openWorldBook();
                 return;
             }
-            if (currentDoc?.querySelector('dialog[open]') || doc.querySelector('dialog[open], #tct-alias-editor, #tct-worldbook:not([hidden])')) return;
+            if (event.code === 'KeyV' && typeof openVisualStudio === 'function') {
+                if (currentDoc?.querySelector('dialog[open]') || doc.querySelector('dialog[open], #tct-alias-editor')) return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                openVisualStudio();
+                return;
+            }
+            if (currentDoc?.querySelector('dialog[open]') || doc.querySelector('dialog[open], #tct-alias-editor, #tct-worldbook:not([hidden]), #tct-visual-studio:not([hidden]), #tct-vis-lightbox:not([hidden])')) return;
             if (/^Digit[1-9]$/.test(event.code)) index = Number(event.code.slice(-1)) - 1;
             else if (event.code === 'Digit0') index = order.indexOf(lastActive);
             else if (event.code === 'KeyU') index = order.indexOf(nextUnread());

@@ -163,6 +163,11 @@ export function start(host, account) {
             panelOpen = false; pickerOpen = false; render();
             host.__TCT_OPEN_WORLDBOOK__?.();
         },
+        openVisualStudio: () => {
+            requestedId = null;
+            panelOpen = false; pickerOpen = false; render();
+            host.__TCT_OPEN_VISUAL__?.();
+        },
         select: setActive,
         close: id => { const session = sessions.get(id); if (session) closeSession(session); },
         add: () => {
@@ -385,7 +390,7 @@ export function start(host, account) {
         const completed = enabled ? [...sessions.values()].filter(session => session.unreadCompletion).length : 0;
         updateUnreadTitle(completed);
     }
-    function applyTheme() { ui.theme(nightMode); host.__TCT_WORLDBOOK_THEME__?.(nightMode); }
+    function applyTheme() { ui.theme(nightMode); host.__TCT_WORLDBOOK_THEME__?.(nightMode); host.__TCT_VISUAL_THEME__?.(nightMode); }
     function setNightMode(value) {
         nightMode = !!value;
         try { host.localStorage.setItem('tavern-optimizer.night-mode', nightMode ? 'on' : 'off'); } catch {}
