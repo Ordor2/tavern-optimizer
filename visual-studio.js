@@ -22,10 +22,10 @@ import {
     fetchBackendResources,
     formatBooruTagForPrompt,
     generateImage,
-    getSharedVisualQueue,
     lookupCharacterBooruTags,
     mergeVisualPrompt,
     pickPreferredModel,
+    regenerationRequest,
     saveComfyWorkflowsToLuker,
     uploadImageToLuker,
 } from './visual-engine.js';
@@ -64,8 +64,7 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
     let healthState = { webui: null, comfy: null };
     const resourceCache = { webui: null, comfy: null };
     let selectedAvatar = '';
-    let genBusy = false;
-    let genAbort = null;
+    let generation = null;
     let candidates = [];
     let testResult = null;
     const booruState = { query: '', busy: false, result: null, error: '' };
@@ -138,23 +137,55 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
     const previewMeta = el('div', 'tct-vs-preview-meta');
     const previewCopy = imageCopyButton(previewImg, 'tct-vs-btn', say);
     previewCopy.title = '复制图片 (Ctrl+C)';
+    let previewSource = null;
     const previewClose = el('button', 'tct-vs-btn', '✕ 关闭大图');
     previewClose.type = 'button';
-    previewClose.addEventListener('click', () => { previewModal.hidden = true; });
+    previewClose.addEventListener('click', closePreview);
     previewModal.addEventListener('pointerdown', e => {
-        if (e.target === previewModal) previewModal.hidden = true;
+        if (e.target === previewModal) closePreview();
     });
     const previewBox = el('div', 'tct-vs-preview-box');
-    const previewActions = el('div', 'tct-vs-top-actions');
-    previewActions.append(previewCopy, previewClose);
+    const previewActions = el('div', 'tct-vs-inline-actions');
     previewBox.append(previewImg, previewMeta, previewActions);
     previewModal.append(previewBox);
     root.append(previewModal);
 
-    function openPreview(item) {
+    function regenerateButton(item, test = false) {
+        const btn = el('button', 'tct-vs-btn', generation?.source === item ? '重新生成中…' : '🎲 重新生成');
+        btn.type = 'button';
+        btn.disabled = Boolean(generation);
+        btn.title = test ? '沿用这张测试图的提示词，换一个随机种子' : '沿用这张图的提示词，换一个随机种子，保留原图';
+        btn.addEventListener('click', () => { void runStudioGeneration({ source: item, test }); });
+        return btn;
+    }
+
+    function stopButton() {
+        const btn = el('button', 'tct-vs-btn tct-vs-btn-danger', '⏹️ 中断');
+        btn.type = 'button';
+        btn.hidden = !generation;
+        // Abort only this studio job, even if another tab owns the active queue slot.
+        btn.addEventListener('click', () => generation?.controller.abort());
+        return btn;
+    }
+
+    function renderPreviewActions() {
+        if (!previewSource) return;
+        const { item, test } = previewSource;
+        previewActions.replaceChildren(previewCopy, regenerateButton(item, test), stopButton(), previewClose);
+    }
+
+    function closePreview() {
+        previewSource = null;
+        previewModal.hidden = true;
+        previewActions.replaceChildren();
+    }
+
+    function openPreview(item, test = false) {
+        previewSource = { item, test };
         previewImg.src = `data:image/${item.format || 'png'};base64,${item.base64}`;
         previewMeta.textContent = `${item.model || ''} · ${item.width}×${item.height} · Seed ${item.seed} · ${(item.elapsedMs / 1000).toFixed(1)}s`;
         previewModal.hidden = false;
+        renderPreviewActions();
         previewCopy.focus({ preventScroll: true });
     }
 
@@ -385,7 +416,7 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
     }
 
     async function runOneClickCover(ch) {
-        if (!ch || genBusy) return;
+        if (!ch || generation) return;
         if (!draft.appearanceTags.trim()) {
             try {
                 await extractDraftFromCharacter(ch);
@@ -395,7 +426,7 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
                 return;
             }
         }
-        await runBatchCharacterGeneration(ch);
+        await runStudioGeneration();
     }
 
     /* ---------- Tab 1: Character Card Portrait Studio ---------- */
@@ -738,23 +769,15 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
 
         const oneClickBtn = el('button', 'tct-vs-btn tct-vs-btn-accent', '⚡ 一键提炼并出封面');
         oneClickBtn.type = 'button';
-        oneClickBtn.disabled = genBusy || !ch;
+        oneClickBtn.disabled = Boolean(generation) || !ch;
         oneClickBtn.addEventListener('click', () => { void runOneClickCover(ch); });
 
-        const genBtn = el('button', 'tct-vs-btn tct-vs-btn-primary', genBusy ? '生成中…' : '🎨 按当前词生成封面');
+        const genBtn = el('button', 'tct-vs-btn tct-vs-btn-primary', generation && !generation.test && !generation.source ? '生成中…' : '🎨 按当前词生成封面');
         genBtn.type = 'button';
-        genBtn.disabled = genBusy;
-        genBtn.addEventListener('click', () => { void runBatchCharacterGeneration(ch); });
+        genBtn.disabled = Boolean(generation);
+        genBtn.addEventListener('click', () => { void runStudioGeneration(); });
 
-        const stopBtn = el('button', 'tct-vs-btn tct-vs-btn-danger', '⏹️ 中断');
-        stopBtn.type = 'button';
-        stopBtn.hidden = !genBusy;
-        stopBtn.addEventListener('click', () => {
-            genAbort?.abort(new DOMException('Cancelled', 'AbortError'));
-            getSharedVisualQueue(host).cancelCurrent();
-        });
-
-        ctaRow.append(seedWrap, oneClickBtn, genBtn, stopBtn);
+        ctaRow.append(seedWrap, oneClickBtn, genBtn, stopButton());
         genBox.append(paramGrid, ctaRow);
         right.append(genBox);
 
@@ -846,6 +869,7 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
                             renderAll();
                         }),
                     ]),
+                    regenerateButton(item),
                     imageCopyButton(img, 'tct-vs-btn', say),
                     mkAct('🖼️ 存相册', 'tct-vs-btn', async b => {
                         b.disabled = true;
@@ -875,16 +899,18 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
                             host.dispatchEvent(new host.CustomEvent('tct-visual-insert-to-chat', {
                                 detail: {
                                     path: p,
-                                    scenePrompt: draft.poseSceneTags,
+                                    scenePrompt: item.scenePrompt,
                                     prompt: item.prompt,
                                     negativePrompt: item.negativePrompt,
                                     backend: item.backend,
+                                    comfyPipeline: item.comfyPipeline,
+                                    loras: item.loras,
                                     model: item.model,
                                     seed: item.seed,
                                     width: item.width,
                                     height: item.height,
-                                    aspect: draft.aspect,
-                                    qualityTier: draft.qualityTier,
+                                    aspect: item.aspect,
+                                    qualityTier: item.qualityTier,
                                     elapsedMs: item.elapsedMs,
                                 },
                             }));
@@ -931,27 +957,32 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
         saveAll();
     }
 
-    async function runBatchCharacterGeneration(ch) {
-        if (genBusy) return;
+    async function runStudioGeneration({ source = null, test = false } = {}) {
+        if (disposed || generation) return;
         const v = getVisual();
         const win = getWin();
-        const count = Math.max(1, Math.min(4, Number(draft.batchCount) || 1));
+        const backend = source?.backend || v.backend;
+        const count = source || test ? 1 : Math.max(1, Math.min(4, Number(draft.batchCount) || 1));
         const baseSeed = Number.isInteger(Number(draft.seed)) && Number(draft.seed) >= 0 ? Number(draft.seed) : -1;
+        const launchPreview = previewSource?.item === source ? previewSource : null;
 
-        genBusy = true;
-        genAbort = new AbortController();
-        candidates = [];
+        generation = { controller: new AbortController(), test, source };
+        const { signal } = generation.controller;
+        if (!test && !source) candidates = [];
         renderAll();
 
         try {
-            const res = resourceCache[v.backend] || await fetchBackendResources(win, v, v.backend).catch(() => null);
-            if (res) resourceCache[v.backend] = res;
+            const res = resourceCache[backend] || await fetchBackendResources(win, v, backend).catch(() => null);
+            if (res) resourceCache[backend] = res;
 
             for (let i = 0; i < count; i += 1) {
-                if (genAbort.signal.aborted) break;
-                setFooter(`正在使用 ${v.backend === 'comfy' ? 'ComfyUI' : 'Forge Neo'} 生成第 ${i + 1}/${count} 张高画质候选图…`);
-                const itemSeed = baseSeed >= 0 ? baseSeed + i : -1;
-                const out = await generateImage(win, v, {
+                signal.throwIfAborted();
+                const label = test ? '测试图' : source ? '候选图' : `第 ${i + 1}/${count} 张候选图`;
+                setFooter(`正在使用 ${backend === 'comfy' ? 'ComfyUI' : 'Forge Neo'} ${source ? '重新生成' : '生成'}${label}…`);
+                const request = source ? regenerationRequest(source) : test ? {
+                    sceneTags: '1girl, solo, silver hair, golden eyes, moonlight balcony, intricate white dress, upper body, looking at viewer, soft wind',
+                    aspect: 'portrait',
+                } : {
                     anchorTags: draft.appearanceTags,
                     outfitTags: draft.outfitTags,
                     sceneTags: draft.poseSceneTags,
@@ -960,29 +991,30 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
                     aspect: draft.aspect,
                     qualityTier: draft.qualityTier,
                     stylePreset: draft.stylePreset,
-                    seed: itemSeed,
-                }, {
-                    owner: host,
-                    resources: res,
-                    signal: genAbort.signal,
-                    label: `角色立绘 ${i + 1}/${count}`,
-                });
-                candidates.push(out);
-                renderAll();
+                    seed: baseSeed >= 0 ? baseSeed + i : -1,
+                };
+                const out = await generateImage(win, v, request, { owner: host, resources: res, signal, label });
+                signal.throwIfAborted();
+                if (test) testResult = out;
+                else candidates.push(out);
+                if (launchPreview && launchPreview === previewSource) openPreview(out, test);
+                if (i + 1 < count) renderAll();
                 if (out.warnings?.length) say(out.warnings[0]);
             }
-            if (candidates.length > 0) {
+            if (test) {
+                setFooter(`验收成功！${testResult.width}×${testResult.height} · 耗时 ${(testResult.elapsedMs / 1000).toFixed(1)}s · Seed ${testResult.seed}`, 'good');
+            } else if (source) {
+                setFooter(`已新增第 ${candidates.length} 张候选图，原图已保留`, 'good');
+            } else {
                 setFooter(`生成完成！共 ${candidates.length} 张候选图（单张 ${(candidates[0].elapsedMs / 1000).toFixed(1)}s）`, 'good');
             }
         } catch (err) {
-            if (err?.name !== 'AbortError') {
-                setFooter(`生成失败：${err?.message || err}（请确认 ${v.backend === 'comfy' ? 'ComfyUI' : 'Forge Neo'} 已启动）`, 'err');
-            } else {
-                setFooter('已中断生成');
-            }
+            const canceled = err?.name === 'AbortError';
+            const message = canceled ? '已中断生成' : `生成失败：${err?.message || err}`;
+            setFooter(message, canceled ? '' : 'err');
+            if (!disposed && launchPreview && launchPreview === previewSource) say(message);
         } finally {
-            genBusy = false;
-            genAbort = null;
+            generation = null;
             renderAll();
         }
     }
@@ -1465,32 +1497,10 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
         }
 
         const actionRow = el('div', 'tct-vs-inline-actions');
-        const testBtn = el('button', 'tct-vs-btn tct-vs-btn-primary', '🧪 生成高画质测试图验收');
+        const testBtn = el('button', 'tct-vs-btn tct-vs-btn-primary', generation?.test && !generation.source ? '生成测试图中…' : '🧪 生成高画质测试图验收');
         testBtn.type = 'button';
-        testBtn.addEventListener('click', async () => {
-            testBtn.disabled = true;
-            testBtn.textContent = '生成测试图中…';
-            setFooter(`正在使用 ${v.backend === 'comfy' ? 'ComfyUI' : 'Forge Neo'} 运行测试图…`);
-            try {
-                const resLive = resourceCache[v.backend] || await fetchBackendResources(getWin(), v, v.backend).catch(() => null);
-                const out = await generateImage(getWin(), v, {
-                    sceneTags: '1girl, solo, silver hair, golden eyes, moonlight balcony, intricate white dress, upper body, looking at viewer, soft wind',
-                    aspect: 'portrait',
-                }, {
-                    owner: host,
-                    resources: resLive,
-                    label: 'AI Studio 画质测试',
-                });
-                testResult = out;
-                setFooter(`验收成功！${out.width}×${out.height} · 耗时 ${(out.elapsedMs / 1000).toFixed(1)}s · Seed ${out.seed}`, 'good');
-                renderAll();
-            } catch (err) {
-                setFooter(`测试生成失败：${err?.message || err}`, 'err');
-            } finally {
-                testBtn.disabled = false;
-                testBtn.textContent = '🧪 生成高画质测试图验收';
-            }
-        });
+        testBtn.disabled = Boolean(generation);
+        testBtn.addEventListener('click', () => { void runStudioGeneration({ test: true }); });
 
         const exportWfBtn = el('button', 'tct-vs-btn', '⚡ 导出高画质 ComfyUI API 工作流到 Luker');
         exportWfBtn.type = 'button';
@@ -1518,16 +1528,16 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
             renderAll();
         });
 
-        actionRow.append(testBtn, exportWfBtn, resetHqBtn);
+        actionRow.append(testBtn, stopButton(), exportWfBtn, resetHqBtn);
         hqBox.append(actionRow);
 
         if (testResult) {
             const preview = el('div', 'tct-vs-test-preview');
             const img = el('img');
             img.src = `data:image/${testResult.format || 'png'};base64,${testResult.base64}`;
-            img.addEventListener('click', () => openPreview(testResult));
+            img.addEventListener('click', () => openPreview(testResult, true));
             const cap = el('div', 'tct-vs-muted', `测试结果：${testResult.model} · ${testResult.width}×${testResult.height} · ${(testResult.elapsedMs / 1000).toFixed(1)}s`);
-            preview.append(img, cap, imageCopyButton(img, 'tct-vs-btn', say));
+            preview.append(img, cap, regenerateButton(testResult, true), imageCopyButton(img, 'tct-vs-btn', say));
             hqBox.append(preview);
         }
 
@@ -1537,6 +1547,7 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
 
     function renderAll() {
         if (disposed) return;
+        renderPreviewActions();
         updateStatusPill();
         for (const [id, btn] of Object.entries(tabButtons)) {
             btn.dataset.active = String(id === activeTab);
@@ -1561,7 +1572,7 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
         root.hidden = false;
         renderAll();
         void refreshHealthAndResources({ silent: true });
-        if (opts.autoGenerate && !genBusy) {
+        if (opts.autoGenerate && !generation) {
             const targetCh = findCharacter(selectedAvatar);
             if (targetCh) void runOneClickCover(targetCh);
         }
@@ -1570,7 +1581,7 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
     function close() {
         if (!isOpenFlag) return;
         if (!previewModal.hidden) {
-            previewModal.hidden = true;
+            closePreview();
             return;
         }
         isOpenFlag = false;
@@ -1618,7 +1629,7 @@ export function createVisualStudio(host, { settings, persist, getActiveWindow, n
         theme(night) { root.dataset.night = String(!!night); },
         dispose() {
             disposed = true;
-            genAbort?.abort();
+            generation?.controller.abort();
             root.removeEventListener('pointerdown', onBackdrop);
             host.removeEventListener('keydown', onKeyDown, true);
             root.remove();

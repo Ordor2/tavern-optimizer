@@ -2228,6 +2228,27 @@ export async function fetchBackendResources(win, visual, backend = null) {
     };
 }
 
+// Saved prompts already include style, character tags and (for Forge) LoRA tags.
+// Output dimensions may include a high-res pass, so start from the aspect preset.
+export function regenerationRequest(item) {
+    const prompt = String(item.prompt || '').trim();
+    const model = item.model === 'active' ? '' : String(item.model || '');
+    const loras = Array.isArray(item.loras) ? item.loras.filter(l => l?.name) : [];
+    return {
+        sceneTags: item.scenePrompt || '',
+        backend: item.backend,
+        comfyPipeline: item.comfyPipeline,
+        model,
+        unet: model,
+        aspect: item.aspect,
+        qualityTier: item.qualityTier,
+        seed: -1,
+        preparedPrompt: prompt ? {
+            prompt, cleanPrompt: prompt, negativePrompt: String(item.negativePrompt || ''), loras,
+        } : null,
+    };
+}
+
 export async function generateImage(win, visual, request = {}, { owner = null, resources = null, signal = null, label = 'AI Studio 生图' } = {}) {
     const v = ensureVisualSettings(visual);
     const queue = getSharedVisualQueue(owner || win);
@@ -2268,7 +2289,7 @@ export async function generateImage(win, visual, request = {}, { owner = null, r
     const animaPrefixClean = effectiveVisual.animaBaseLora
         ? effectiveVisual.animaPrefix
         : effectiveVisual.animaPrefix.replace(/@anifr\s*,?\s*/gi, '');
-    const merged = useJiuguanAnima
+    const merged = request.preparedPrompt ?? (useJiuguanAnima
         ? mergeVisualPrompt({
             stylePrefix: animaPrefixClean,
             qualityPrefix: '',
@@ -2290,7 +2311,18 @@ export async function generateImage(win, visual, request = {}, { owner = null, r
             backend,
             baseNegative: effectiveVisual.negativePrompt,
             extraNegative: [styleObj.negative, request.extraNegative].filter(Boolean).join(', '),
-        });
+        }));
+
+    const metadata = {
+        prompt: merged.prompt,
+        negativePrompt: merged.negativePrompt,
+        scenePrompt: request.sceneTags || request.prompt || '',
+        aspect: request.aspect || v.aspect,
+        qualityTier: request.qualityTier || v.qualityTier,
+        backend,
+        comfyPipeline: backend === 'comfy' ? comfyPipeline : undefined,
+        loras: backend === 'comfy' ? merged.loras : undefined,
+    };
 
     const startedAt = Date.now();
     return queue.enqueue(async queueSignal => {
@@ -2298,6 +2330,7 @@ export async function generateImage(win, visual, request = {}, { owner = null, r
         if (!resCache) {
             resCache = await fetchBackendResources(win, effectiveVisual, backend).catch(() => null);
         }
+        queueSignal.throwIfAborted();
 
         if (useJiuguanAnima) {
             const built = buildComfyJiuguanV1Graph({
@@ -2329,10 +2362,8 @@ export async function generateImage(win, visual, request = {}, { owner = null, r
                 seed: built.seed,
                 width: built.width,
                 height: built.height,
-                backend: 'comfy',
+                ...metadata,
                 model: built.model,
-                prompt: merged.prompt,
-                negativePrompt: merged.negativePrompt,
                 elapsedMs: Date.now() - startedAt,
                 warnings: built.warnings,
             };
@@ -2371,10 +2402,8 @@ export async function generateImage(win, visual, request = {}, { owner = null, r
                 seed: built.seed,
                 width: effectiveVisual.enableHires ? Math.round(width * effectiveVisual.hrScale) : width,
                 height: effectiveVisual.enableHires ? Math.round(height * effectiveVisual.hrScale) : height,
-                backend: 'comfy',
+                ...metadata,
                 model: built.model,
-                prompt: merged.prompt,
-                negativePrompt: merged.negativePrompt,
                 elapsedMs: Date.now() - startedAt,
                 warnings: built.warnings,
             };
@@ -2425,10 +2454,8 @@ export async function generateImage(win, visual, request = {}, { owner = null, r
             seed: actualSeed,
             width: effectiveVisual.enableHires ? Math.round(width * effectiveVisual.hrScale) : width,
             height: effectiveVisual.enableHires ? Math.round(height * effectiveVisual.hrScale) : height,
-            backend: 'webui',
+            ...metadata,
             model: chosenModel || resCache?.activeModel || 'active',
-            prompt: merged.prompt,
-            negativePrompt: merged.negativePrompt,
             elapsedMs: Date.now() - startedAt,
             warnings,
         };

@@ -9,6 +9,7 @@ import {
     getSharedVisualQueue,
     lookupCharacterBooruTags,
     pickIdentityAppearanceTags,
+    regenerationRequest,
     uploadImageToLuker,
 } from './visual-engine.js';
 import { handleImageCopyShortcut, imageCopyButton } from './visual-clipboard.js';
@@ -410,6 +411,43 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         }
     }
 
+    function regenerateIllustration(item) {
+        const chat = getCtx(win)?.chat;
+        // Resolve the actual version on screen, including older entries without IDs.
+        const messageId = chat?.findIndex(msg => getMessageVisualStore(msg)?.items?.includes(item)) ?? -1;
+        if (messageId < 0) return say('当前对话中找不到这张图片，请重新打开插画');
+        void runMessageGeneration(messageId, {
+            original: item,
+            sceneTags: item.scenePrompt,
+            aspect: item.aspect,
+            qualityTier: item.qualityTier,
+        });
+    }
+
+    function regenerateButton(getItem) {
+        const button = doc.createElement('button');
+        button.type = 'button';
+        button.className = 'tct-vis-mini-btn';
+        button.title = '沿用原图提示词，换随机种子生成新版本，保留原图';
+        button.addEventListener('click', event => {
+            event.stopPropagation();
+            regenerateIllustration(getItem());
+        });
+        setRegenerateBusy(button, false);
+        return button;
+    }
+
+    function setRegenerateBusy(button, busy) {
+        button.disabled = busy;
+        button.textContent = busy ? '生成中…' : '重新生成';
+    }
+
+    function refreshRegenerateButtons() {
+        const busy = item => [...activeJobs.values()].some(job => getMessageVisualStore(job.msg)?.items?.includes(item));
+        if (stageRegenerate) setRegenerateBusy(stageRegenerate, busy(stageItem));
+        if (lightboxRegenerate) setRegenerateBusy(lightboxRegenerate, busy(lightboxState?.item));
+    }
+
     const STAGE_PRESETS = [
         { id: 'sm', label: '小', w: 280, h: 400 },
         { id: 'md', label: '中', w: 380, h: 540 },
@@ -419,6 +457,8 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
     let stageEl = null;
     let stageBody = null;
     let stageImg = null;
+    let stageItem = null;
+    let stageRegenerate = null;
     let stageSizeBadge = null;
     let stageCaption = null;
     let stageToggleBtn = null;
@@ -501,7 +541,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         zoomBtn.title = '全屏灯箱查看';
         zoomBtn.addEventListener('click', e => {
             e.stopPropagation();
-            if (stageImg?.dataset.visPath) openLightboxByPath(stageImg.dataset.visPath);
+            openLightbox(stageItem);
         });
 
         const resetBtn = doc.createElement('button');
@@ -574,9 +614,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         stageBody.className = 'tct-vis-stage-body';
         stageImg = doc.createElement('img');
         stageImg.alt = '场景视觉预览';
-        stageImg.addEventListener('click', () => {
-            if (stageImg.dataset.visPath) openLightboxByPath(stageImg.dataset.visPath);
-        });
+        stageImg.addEventListener('click', () => openLightbox(stageItem));
         stageSizeBadge = doc.createElement('div');
         stageSizeBadge.className = 'tct-vis-stage-size-badge';
         stageBody.append(stageImg, stageSizeBadge);
@@ -584,7 +622,9 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         const footer = doc.createElement('div');
         footer.className = 'tct-vis-stage-cap';
         stageCaption = doc.createElement('span');
-        footer.append(stageCaption, imageCopyButton(stageImg, 'tct-vis-mini-btn tct-vis-stage-btn', say));
+        stageRegenerate = regenerateButton(() => stageItem);
+        stageRegenerate.classList.add('tct-vis-stage-btn');
+        footer.append(stageCaption, imageCopyButton(stageImg, 'tct-vis-mini-btn tct-vis-stage-btn', say), stageRegenerate);
         stageEl.append(header, stageBody, footer);
 
         for (const dir of ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se']) {
@@ -673,6 +713,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         const v = getVisual();
         const ctx = getCtx(win);
         const stage = ensureStage();
+        stageItem = null;
         stage.dataset.night = String(owner.localStorage?.getItem('tavern-optimizer.night-mode') === 'on');
         if (!v.enabled || !v.immersiveStage || !ctx || !Array.isArray(ctx.chat) || ctx.chat.length === 0) {
             stage.hidden = true;
@@ -694,7 +735,8 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         stage.hidden = false;
         stage.dataset.collapsed = String(stageCollapsed);
         stageImg.src = latest.path;
-        stageImg.dataset.visPath = latest.path;
+        stageItem = latest;
+        refreshRegenerateButtons();
         stageCaption.textContent = latest.scenePrompt || latest.prompt || '';
         applyStageGeometry();
     }
@@ -703,6 +745,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
     let lightboxRoot = null;
     let lightboxImg = null;
     let lightboxCopy = null;
+    let lightboxRegenerate = null;
     let lightboxMeta = null;
     let lightboxPrompt = null;
 
@@ -726,6 +769,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         lightboxImg.alt = '高清插画预览';
         lightboxCopy = imageCopyButton(lightboxImg, 'tct-vis-mini-btn', say);
         lightboxCopy.title = '复制图片 (Ctrl+C)';
+        lightboxRegenerate = regenerateButton(() => lightboxState?.item);
 
         const mkBtn = (label, fn) => {
             const b = doc.createElement('button');
@@ -740,6 +784,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             mkBtn('◀ 上一张', () => stepLightbox(-1)),
             mkBtn('下一张 ▶', () => stepLightbox(1)),
             lightboxCopy,
+            lightboxRegenerate,
             mkBtn('🖼️ 设为背景', () => {
                 if (lightboxState?.item?.path) applyChatBackground(lightboxState.item.path, { persistBg: true });
             }),
@@ -785,26 +830,25 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         return list;
     }
 
+    function refreshLightboxList(item) {
+        const list = collectChatVisualList();
+        const index = list.indexOf(item);
+        lightboxState = index < 0 ? { list: [item], index: 0, item } : { list, index, item };
+        renderLightbox();
+    }
+
     function openLightbox(item) {
         if (!item?.path) return;
         const lb = ensureLightbox();
         lb.dataset.night = String(owner.localStorage?.getItem('tavern-optimizer.night-mode') === 'on');
-        const list = collectChatVisualList();
-        const index = list.findIndex(x => x === item || x.path === item.path);
-        lightboxState = index < 0 ? { list: [item], index: 0, item } : { list, index, item };
-        renderLightbox();
+        refreshLightboxList(item);
         lb.hidden = false;
         lightboxCopy.focus({ preventScroll: true });
     }
 
-    function openLightboxByPath(path) {
-        const list = collectChatVisualList();
-        const found = list.find(x => x.path === path) || { id: '', path, prompt: '' };
-        openLightbox(found);
-    }
-
     function renderLightbox() {
         if (!lightboxState) return;
+        refreshRegenerateButtons();
         const item = lightboxState.item;
         lightboxImg.src = item.path;
         lightboxMeta.textContent = [
@@ -903,7 +947,84 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
     }
 
     /* ---------- Generation Runner ---------- */
+    async function buildSceneRequest(snap, job, v, { sceneTags, aspect, qualityTier, seed }) {
+        const charAnchor = snap.avatar ? v.characterVisuals?.[snap.avatar] : null;
+        const ctxCharDesc = String(snap.ctx?.characters?.[snap.ctx.characterId]?.description || '').trim();
+        let effectiveAnchorTags = charAnchor?.appearanceTags || '';
+        let autoBooruAnchor = '';
+        let autoCharTag = '';
+        if (!effectiveAnchorTags && snap.charName) {
+            const booru = await lookupCharacterBooruTags(win, {
+                characterName: snap.charName,
+                description: ctxCharDesc,
+                signal: job.controller.signal,
+            }).catch(() => null);
+            if (booru?.matched) {
+                autoCharTag = String(booru.characterPromptTag || '').toLowerCase();
+                autoBooruAnchor = [
+                    booru.characterPromptTag,
+                    booru.seriesPromptTag,
+                    ...pickIdentityAppearanceTags(booru.signatureTags),
+                ].filter(Boolean).join(', ');
+                effectiveAnchorTags = autoBooruAnchor;
+            }
+        }
+
+        const rawText = snap.rawText ?? snap.msg?.mes ?? '';
+        let finalScene = String(sceneTags || '').trim();
+        if (!finalScene && rawText) {
+            const extracted = extractSceneImgTags(rawText);
+            if (extracted.length > 0) finalScene = extracted[0];
+        }
+        if (!finalScene && rawText.trim()) {
+            job.stage = 'extracting';
+            scheduleRender();
+            const recent = snap.ctx && Array.isArray(snap.ctx.chat)
+                ? snap.ctx.chat
+                    .slice(Math.max(0, snap.messageId - 4), snap.messageId)
+                    .map(m => `${m.name || (m.is_user ? 'User' : 'Char')}: ${String(m.mes || '').slice(0, 320)}`)
+                    .join('\n')
+                : '';
+            finalScene = await extractVisualTagsWithLLM(win, {
+                mode: 'scene',
+                characterName: snap.charName,
+                messageText: rawText,
+                recentContext: recent,
+                anchorTags: effectiveAnchorTags,
+                characterAppearanceHint: charAnchor?.appearanceTags ? '' : ctxCharDesc.slice(0, 500),
+                useAnima: v.backend === 'comfy' && v.comfyPipeline === 'jiuguan_v1_anima',
+                signal: job.controller.signal,
+            });
+            job.stage = 'generating';
+            scheduleRender();
+        }
+        if (!finalScene) return;
+
+        if (!charAnchor?.appearanceTags && autoCharTag) {
+            const explicitBooruChars = [...finalScene.matchAll(/\b([a-z0-9_.'\-]+_\([a-z0-9_.'\-]+\))/gi)].map(m => m[1].toLowerCase());
+            if (explicitBooruChars.length > 0 && !explicitBooruChars.includes(autoCharTag)) {
+                effectiveAnchorTags = '';
+            }
+        }
+
+        const chosenAspect = aspect || charAnchor?.preferredAspect || v.aspect;
+        const chosenTier = qualityTier || v.qualityTier;
+        return {
+            anchorTags: effectiveAnchorTags,
+            outfitTags: charAnchor?.outfitTags || '',
+            sceneTags: finalScene,
+            extraNegative: charAnchor?.extraNegative || '',
+            stylePreset: charAnchor?.stylePreset || v.stylePreset,
+            model: charAnchor?.modelOverride || v.model,
+            loras: charAnchor?.loras || [],
+            aspect: chosenAspect,
+            qualityTier: chosenTier,
+            seed,
+        };
+    }
+
     async function runSnapshotGeneration(snap, {
+        original = null,
         sceneTags = '',
         aspect = null,
         qualityTier = null,
@@ -915,98 +1036,39 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
         if (!snap) return;
         const v = getVisual();
         const key = jobKey(snap.avatar, snap.chatId, snap.messageId, snap.swipeId);
-        if (activeJobs.has(key)) return;
+        if (activeJobs.has(key)) {
+            if (original) say('这一楼正在生成图片，请稍候');
+            return;
+        }
 
         const ctrl = new AbortController();
         const job = {
             key,
             ...snap,
+            backend: original?.backend || v.backend,
             stage: 'generating',
             controller: ctrl,
             startedAt: Date.now(),
         };
         activeJobs.set(key, job);
+        refreshRegenerateButtons();
         scheduleRender();
 
         try {
-            const charAnchor = snap.avatar ? v.characterVisuals?.[snap.avatar] : null;
-            const ctxCharDesc = String(snap.ctx?.characters?.[snap.ctx.characterId]?.description || '').trim();
-            let effectiveAnchorTags = charAnchor?.appearanceTags || '';
-            let autoBooruAnchor = '';
-            let autoCharTag = '';
-            if (!effectiveAnchorTags && snap.charName) {
-                const booru = await lookupCharacterBooruTags(win, {
-                    characterName: snap.charName,
-                    description: ctxCharDesc,
-                    signal: ctrl.signal,
-                }).catch(() => null);
-                if (booru?.matched) {
-                    autoCharTag = String(booru.characterPromptTag || '').toLowerCase();
-                    autoBooruAnchor = [
-                        booru.characterPromptTag,
-                        booru.seriesPromptTag,
-                        ...pickIdentityAppearanceTags(booru.signatureTags),
-                    ].filter(Boolean).join(', ');
-                    effectiveAnchorTags = autoBooruAnchor;
-                }
+            const request = original?.prompt?.trim()
+                ? regenerationRequest(original)
+                : await buildSceneRequest(snap, job, v, { sceneTags, aspect, qualityTier, seed });
+            if (!request) {
+                if (original) say('缺少原图提示词，请先填写画面词');
+                return;
             }
-
-            const rawText = snap.rawText ?? snap.msg?.mes ?? '';
-            let finalScene = String(sceneTags || '').trim();
-            if (!finalScene && rawText) {
-                const extracted = extractSceneImgTags(rawText);
-                if (extracted.length > 0) finalScene = extracted[0];
-            }
-            if (!finalScene && rawText.trim()) {
-                job.stage = 'extracting';
-                scheduleRender();
-                const recent = snap.ctx && Array.isArray(snap.ctx.chat)
-                    ? snap.ctx.chat
-                        .slice(Math.max(0, snap.messageId - 4), snap.messageId)
-                        .map(m => `${m.name || (m.is_user ? 'User' : 'Char')}: ${String(m.mes || '').slice(0, 320)}`)
-                        .join('\n')
-                    : '';
-                finalScene = await extractVisualTagsWithLLM(win, {
-                    mode: 'scene',
-                    characterName: snap.charName,
-                    messageText: rawText,
-                    recentContext: recent,
-                    anchorTags: effectiveAnchorTags,
-                    characterAppearanceHint: charAnchor?.appearanceTags ? '' : ctxCharDesc.slice(0, 500),
-                    useAnima: v.backend === 'comfy' && v.comfyPipeline === 'jiuguan_v1_anima',
-                    signal: ctrl.signal,
-                });
-                job.stage = 'generating';
-                scheduleRender();
-            }
-            if (!finalScene) return;
-
-            if (!charAnchor?.appearanceTags && autoCharTag) {
-                const explicitBooruChars = [...finalScene.matchAll(/\b([a-z0-9_.'\-]+_\([a-z0-9_.'\-]+\))/gi)].map(m => m[1].toLowerCase());
-                if (explicitBooruChars.length > 0 && !explicitBooruChars.includes(autoCharTag)) {
-                    effectiveAnchorTags = '';
-                }
-            }
-
-            const chosenAspect = aspect || charAnchor?.preferredAspect || v.aspect;
-            const chosenTier = qualityTier || v.qualityTier;
-            const result = await generateImage(win, v, {
-                anchorTags: effectiveAnchorTags,
-                outfitTags: charAnchor?.outfitTags || '',
-                sceneTags: finalScene,
-                extraNegative: charAnchor?.extraNegative || '',
-                stylePreset: charAnchor?.stylePreset || v.stylePreset,
-                model: charAnchor?.modelOverride || v.model,
-                loras: charAnchor?.loras || [],
-                aspect: chosenAspect,
-                qualityTier: chosenTier,
-                seed,
-            }, {
+            const result = await generateImage(win, v, request, {
                 owner,
                 signal: ctrl.signal,
                 label: `${snap.charName || '对话'} #${snap.messageId} 配图`,
             });
 
+            ctrl.signal.throwIfAborted();
             const savedPath = await uploadImageToLuker(win, {
                 base64: result.base64,
                 format: result.format || 'png',
@@ -1014,25 +1076,32 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
                 filename: `scene_${Date.now()}`,
             });
 
+            ctrl.signal.throwIfAborted();
             const record = {
                 id: makeId('vis'),
                 path: savedPath,
-                scenePrompt: finalScene,
+                scenePrompt: result.scenePrompt,
                 prompt: result.prompt,
                 negativePrompt: result.negativePrompt,
                 backend: result.backend,
+                comfyPipeline: result.comfyPipeline,
+                loras: result.loras,
                 model: result.model,
                 seed: result.seed,
                 width: result.width,
                 height: result.height,
-                aspect: chosenAspect,
-                qualityTier: chosenTier,
+                aspect: result.aspect,
+                qualityTier: result.qualityTier,
                 autoTagHash: autoTagHash || undefined,
                 elapsedMs: result.elapsedMs,
                 createdAt: Date.now(),
             };
 
-            await attachVisualToSnapshot(snap, record, { setActive: true });
+            const attached = await attachVisualToSnapshot(snap, record, { setActive: true });
+            if (original && attached && lightboxState && matchesSnapshot(snap)) {
+                // If the user has moved on, add the result without jumping back.
+                refreshLightboxList(lightboxState.item === original ? record : lightboxState.item);
+            }
             if (result.warnings?.length) say(result.warnings[0]);
         } catch (err) {
             if (autoTagHash && autoDispatched.get(key) === autoTagHash) {
@@ -1046,6 +1115,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             }
         } finally {
             activeJobs.delete(key);
+            refreshRegenerateButtons();
             scheduleRender();
         }
     }
@@ -1222,7 +1292,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             const q = getSharedVisualQueue(owner).getStatus();
             txt.textContent = activeJob.stage === 'extracting'
                 ? `正在自动提炼本楼画面词 (${sec}s)…`
-                : `正在用 ${v.backend === 'comfy' ? 'ComfyUI' : 'Forge Neo'} 绘制高画质插画 (${sec}s${q.pending ? ` · 队列 ${q.pending}` : ''})…`;
+                : `正在用 ${activeJob.backend === 'comfy' ? 'ComfyUI' : 'Forge Neo'} 绘制高画质插画 (${sec}s${q.pending ? ` · 队列 ${q.pending}` : ''})…`;
             const cancelBtn = doc.createElement('button');
             cancelBtn.type = 'button';
             cancelBtn.className = 'tct-vis-mini-btn';
@@ -1302,16 +1372,12 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             );
         }
 
+        const regenerate = regenerateButton(() => current);
+        setRegenerateBusy(regenerate, Boolean(activeJob));
         btns.append(
             mk('🔍', '全屏灯箱', () => openLightbox(current)),
             ...(img ? [imageCopyButton(img, 'tct-vis-mini-btn', say)] : []),
-            mk('🎲', '同场景重抽一张', () => {
-                void runMessageGeneration(messageId, {
-                    sceneTags: current.scenePrompt || '',
-                    aspect: current.aspect || v.aspect,
-                    qualityTier: current.qualityTier || v.qualityTier,
-                });
-            }),
+            regenerate,
             mk('✏️', '修改画面词重绘', btn => openPromptPopover(btn, messageId, current.scenePrompt || '', current.aspect || v.aspect)),
             mk('🖼️', '设为聊天沉浸背景', () => applyChatBackground(current.path, { persistBg: true })),
             mk(collapsed ? '▾ 展开' : '▴ 折叠', '折叠或展开插画', async () => {
@@ -1413,13 +1479,14 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             }
 
             const sig = JSON.stringify({
+                key,
                 busy: Boolean(activeJob),
                 stage: activeJob?.stage || '',
                 elapsed: activeJob ? Math.round((Date.now() - activeJob.startedAt) / 1000) : 0,
                 idx: store?.activeIndex ?? 0,
                 collapsed: Boolean(store?.collapsed),
                 width: v.imageDisplayWidth,
-                items: (store?.items || []).map(i => i.id),
+                items: (store?.items || []).map(i => i.id || i.path),
             });
             if (oldBlock && oldBlock.dataset.tctVisSig === sig) continue;
 
@@ -1631,6 +1698,7 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
 
     const onChatChanged = () => {
         closePopover();
+        closeLightbox();
         applyChatBackground('');
         syncRegexAndPrompt();
         win.clearTimeout(chatSyncTimer);
@@ -1671,6 +1739,8 @@ export function installChatVisuals(owner, { settings, persist, openStudio, notif
             prompt: detail.prompt || '',
             negativePrompt: detail.negativePrompt || '',
             backend: detail.backend || 'webui',
+            comfyPipeline: detail.comfyPipeline,
+            loras: detail.loras,
             model: detail.model || '',
             seed: detail.seed,
             width: detail.width,

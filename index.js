@@ -16,7 +16,7 @@ const KEY = 'tavern_optimizer';
 const CONTROLLER = '__TAVERN_OPTIMIZER__';
 const nativeProxyModules = new WeakMap();
 const profileInstances = new WeakMap();
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 
 // One-time import. Do not share mutable objects or credentials with another extension.
 function initialSettings(previous) {
