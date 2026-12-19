@@ -2,6 +2,7 @@
 @import url("./frames.css");
 @import url("./world-book-studio.css");
 @import url("./visual-studio.css");
+@import url("./character-fs.css");
 
 /* Keep native listeners, visibility rules and edit controls intact. Only
    change the layout of the message header's children inside a regular chat. */

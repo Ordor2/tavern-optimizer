@@ -2332,11 +2332,37 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
         const sort = sortSelect();
         if (memo) { search.value = memo.search; if (SORT_MODES.some(([value]) => value === memo.sort)) sort.value = memo.sort; }
         const bar = element('div', 'tct-search-bar'); bar.append(search, sort);
+        const charFs = host.__TCT_CHAR_FS__;
+        let folderBar = null;
+        let folderSelect = null;
+        if (charFs && typeof charFs.listPickerOptions === 'function') {
+            folderBar = element('div', 'tct-picker-folder-bar');
+            folderSelect = element('select', 'tct-picker-folder-select');
+            folderSelect.setAttribute('aria-label', '按角色卡文件夹筛选');
+            for (const opt of charFs.listPickerOptions(ctx().characters)) {
+                const o = element('option', '', opt.label);
+                o.value = opt.value;
+                folderSelect.append(o);
+            }
+            if (memo && memo.folder !== undefined && [...folderSelect.options].some(o => o.value === memo.folder)) {
+                folderSelect.value = memo.folder;
+            }
+            const openFsBtn = button('管理', () => {
+                pickerOpen = false; panelOpen = false; render();
+                charFs.open(folderSelect.value);
+            }, '打开角色卡文件管理系统');
+            folderBar.append(folderSelect, openFsBtn);
+        }
         const list = element('div'); list.id = 'tct-character-list';
         const fill = () => {
             list.replaceChildren();
             const filter = search.value.toLocaleLowerCase();
-            const characters = ctx().characters.filter(c => c?.avatar && String(c.name || '').toLocaleLowerCase().includes(filter));
+            const folderVal = folderSelect ? folderSelect.value : '__all__';
+            const characters = ctx().characters.filter(c => (
+                c?.avatar
+                && String(c.name || '').toLocaleLowerCase().includes(filter)
+                && (!charFs || charFs.matchesPickerFolder(c.avatar, folderVal))
+            ));
             sortCharacters(characters, sort.value);
             showCharacterRows(list, characters, c => {
                 const item = element('div', 'tct-character-choice');
@@ -2345,7 +2371,7 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
                 copy.append(element('span', 'tct-muted', '最近聊天'));
                 recent.append(portrait(c), copy);
                 const history = button('其他对话', () => {
-                    pickerMemo = { search: search.value, sort: sort.value, scroll: panel.scrollTop, count: list.querySelectorAll('.tct-character-choice').length };
+                    pickerMemo = { search: search.value, sort: sort.value, folder: folderSelect?.value, scroll: panel.scrollTop, count: list.querySelectorAll('.tct-character-choice').length };
                     void showHistory(c);
                 }, `${c.name}的其他对话`);
                 const arrow = element('span', 'tct-history-arrow', '→'); arrow.setAttribute('aria-hidden', 'true'); history.append(arrow);
@@ -2357,7 +2383,10 @@ export function start({ settings, save, installProfiles, nativeBusy, nativeSavin
         let searchTimer = null;
         search.addEventListener('input', () => { cancelLater(searchTimer); searchTimer = later(() => { searchTimer = null; if (search.isConnected) fill(); }, 150); });
         sort.addEventListener('change', () => { cancelLater(searchTimer); saveSortMode(sort.value); fill(); });
-        picker.append(row, bar, list); fill(); render();
+        folderSelect?.addEventListener('change', () => { cancelLater(searchTimer); fill(); });
+        if (folderBar) picker.append(row, folderBar, bar, list);
+        else picker.append(row, bar, list);
+        fill(); render();
         if (memo) panel.scrollTop = memo.scroll;
     }
     async function showHistory(character) {
